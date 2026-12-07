@@ -11,6 +11,7 @@ services:
       - seccomp=./distribution/chromium-seccomp.json
     environment:
       SESSIONS_ADMIN_TOKEN: ${SESSIONS_ADMIN_TOKEN:?Set a random administrator token of at least 32 characters}
+      SESSIONS_NOTIFICATION_WEBHOOK: ${SESSIONS_NOTIFICATION_WEBHOOK:-}
     restart: unless-stopped
 
 volumes:

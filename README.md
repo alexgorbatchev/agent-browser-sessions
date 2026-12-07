@@ -59,6 +59,7 @@ unset BROWSER_SESSIONS_LEASE
 | --- | --- | --- |
 | `SESSIONS_ADMIN_TOKEN` | Server | Required operator credential, at least 32 bytes. |
 | `SESSIONS_AGENTS_FILE` | Server | Path to the JSON array of standing grants. The server reads it at startup. |
+| `SESSIONS_NOTIFICATION_WEBHOOK` | Server | Optional HTTP endpoint for sign-in notifications. It receives the event ID and profile ID. Deduplicate retries using the `Idempotency-Key` header. |
 | `BROWSER_SESSIONS_URL` | CLI | Service URL. Defaults to `http://127.0.0.1:8080`. |
 | `BROWSER_SESSIONS_TOKEN` | CLI | Operator credential for setup or a scoped agent credential for jobs. |
 | `BROWSER_SESSIONS_LEASE` | CLI | Lease ID returned by `acquire`. Set only for the current job. |
