@@ -1,0 +1,94 @@
+`agent-browser-sessions` gives a scheduled job access to an account through a persistent headless browser. You sign in through a web dashboard and grant an agent access to a named profile. The agent can return for its next job using the same grant.
+
+# What It Does
+
+- **Persistent sign-in.** Each session has its own Chromium profile on disk. An operator can take control to handle a website login or MFA prompt.
+- **One controller per browser.** An agent acquires a renewable lease for a job. Other authorized users can watch. Operator takeover immediately invalidates the agent's lease.
+- **Session overview.** Visible thumbnails update roughly once per second. Open a session to watch the full-size view or take private control.
+- **Scheduled checks.** Each profile can revisit a page and look for an element visible after login. The dashboard records the result and flags sign-in challenges.
+
+# How It Works
+
+1. Create a profile with the URL you want the agent to start from. For an authenticated account, choose a page that requires sign-in.
+2. Open that profile in the dashboard, take private control, sign in, and finish the handoff. Use an account with only the website permissions the job needs.
+3. Give the job an agent token scoped to that profile. Each run acquires a lease, reads or interacts with the page according to its grant, then releases the lease. Your own scheduler runs the job and stores its results.
+
+# How it Really Works
+
+- The server owns Chromium, the account cookies, and the profile volume. Clients receive rendered page content over the service API. Protect backups of this volume like the accounts it contains.
+- The standing grant survives jobs and service restarts. Each lease must be renewed within 90 seconds, with a maximum of one hour for an agent and 30 minutes for private control. The server rejects stale leases. A private session remains hidden if the operator disconnects before finishing.
+- The optional scheduled check runs when the browser is free. Choose a ready selector specific to the signed-in account. A scheduled visit can keep an idle login active on sites that permit it. Sites can still expire or revoke a login and demand MFA. The remote viewer supports web forms. Sign-in that requires a physical security key or a native device prompt needs a compatible alternative offered by the site.
+- Profile URLs use public HTTPS on port 443. Agent navigation and page reads are scoped to the configured origin. Granting input allows actions with the account's website permissions, including submitting forms.
+
+# Prerequisites
+
+- A Linux container host with Docker Compose and kernel support for Chromium's user-namespace sandbox. Use HTTPS when accessing the service remotely.
+- The examples use a POSIX shell, OpenSSL, and `jq`.
+
+# Installation
+
+Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
+
+```sh
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.0.tar.gz | tar xz
+cd agent-browser-sessions-0.1.0
+(umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
+docker compose up --build -d
+```
+
+Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
+
+# Quick Start
+
+Open `http://127.0.0.1:8080` and connect with the operator token in `.env`. To try the control flow using a public example page, run these commands from the distribution directory.
+
+```sh
+. ./.env
+export BROWSER_SESSIONS_URL=http://127.0.0.1:8080
+export BROWSER_SESSIONS_TOKEN="$SESSIONS_ADMIN_TOKEN"
+agent-browser-sessions create example --label Example --url https://example.com
+export BROWSER_SESSIONS_LEASE="$(agent-browser-sessions --json acquire example | jq -er .lease_id)"
+agent-browser-sessions read example
+agent-browser-sessions release example
+unset BROWSER_SESSIONS_LEASE
+```
+
+# Configuration
+
+| Setting | Where | Purpose |
+| --- | --- | --- |
+| `SESSIONS_ADMIN_TOKEN` | Server | Required operator credential, at least 32 bytes. |
+| `SESSIONS_AGENTS_FILE` | Server | Path to the JSON array of standing grants. The server reads it at startup. |
+| `BROWSER_SESSIONS_URL` | CLI | Service URL. Defaults to `http://127.0.0.1:8080`. |
+| `BROWSER_SESSIONS_TOKEN` | CLI | Operator credential for setup or a scoped agent credential for jobs. |
+| `BROWSER_SESSIONS_LEASE` | CLI | Lease ID returned by `acquire`. Set only for the current job. |
+
+To authorize an unattended job, generate a separate random token and create `agents.json` with the following structure. Keep the file readable by the container's service user (UID 10001) and restrict other access.
+
+```json
+[
+  {
+    "name": "spending",
+    "token": "<separate randomly generated 32-byte secret>",
+    "sessions": ["orders"],
+    "allow_input": false
+  }
+]
+```
+
+Add a `compose.override.yaml` next to the distribution Compose file, then run `docker compose up -d --force-recreate` to load the grants. Set the job's CLI token to its own credential. To revoke access, remove the grant and recreate the service. The named volume retains the profiles.
+
+```yaml
+services:
+  sessions:
+    environment:
+      SESSIONS_AGENTS_FILE: /etc/sessions/agents.json
+    volumes:
+      - ./agents.json:/etc/sessions/agents.json:ro
+```
+
+Use `--refresh-seconds` and `--ready-selector` when creating a profile to enable scheduled checks. Choose the site's authenticated landing page and a CSS selector visible on that page. Set `allow_input` to `true` only for jobs that need to click elements or fill fields.
+
+# Third-party notices
+
+The Chromium seccomp profile comes from Playwright v1.65.2. [Apache License 2.0](distribution/LICENSE-playwright) · [Upstream notice](distribution/NOTICE-playwright)

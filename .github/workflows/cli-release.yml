@@ -1,0 +1,69 @@
+name: Release CLI
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, suffix: linux_amd64 }
+          - { os: ubuntu-24.04-arm, suffix: linux_arm64 }
+          - { os: macos-15-intel, suffix: darwin_amd64 }
+          - { os: macos-15, suffix: darwin_arm64 }
+          - { os: windows-2025, suffix: windows_amd64 }
+          - { os: windows-11-arm, suffix: windows_arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and exercise the CLI
+        shell: bash
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p agent-browser-sessions
+          cargo build --locked --release -p agent-browser-sessions
+          exe=agent-browser-sessions
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          version=$(target/release/"$exe" --version | awk '{print $2}' | tr -d '\r')
+          test "$GITHUB_REF_NAME" = "v$version"
+          target/release/"$exe" skill
+          mkdir -p dist
+          cp "target/release/$exe" dist/
+          cd dist
+          name="agent-browser-sessions_${version}_${SUFFIX}"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a "$name.zip" "$exe"
+          else
+            tar czf "$name.tar.gz" "$exe"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.suffix }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file "releases/$GITHUB_REF_NAME.md" *.tar.gz *.zip

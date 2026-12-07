@@ -1,0 +1,17 @@
+services:
+  sessions:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - profiles:/var/lib/sessions
+    shm_size: 512mb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./distribution/chromium-seccomp.json
+    environment:
+      SESSIONS_ADMIN_TOKEN: ${SESSIONS_ADMIN_TOKEN:?Set a random administrator token of at least 32 characters}
+    restart: unless-stopped
+
+volumes:
+  profiles:

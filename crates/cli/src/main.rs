@@ -1,0 +1,335 @@
+use std::env;
+use std::error::Error;
+use std::io::{self, IsTerminal, Read, Write};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use comfy_table::{ContentArrangement, Table, presets::UTF8_HORIZONTAL_ONLY};
+use serde_json::{Value, json};
+use url::Url;
+
+const SKILL: &str = "Install the agent-browser-sessions skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions\n\nSkill:\n\n  https://github.com/alexgorbatchev/agent-browser-sessions/tree/main/skills/agent-browser-sessions\n";
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[derive(Parser)]
+#[command(version, about, disable_help_subcommand = false)]
+struct Cli {
+    /// Output compact JSON for service responses.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Operation,
+}
+
+#[derive(Subcommand)]
+enum Operation {
+    /// List accessible browser profiles and their current status.
+    List,
+    /// Inspect a single session.
+    Inspect { id: String },
+    /// Register a browser profile (operator).
+    Create {
+        id: String,
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        url: Url,
+        /// Interval between scheduled checks, in seconds.
+        #[arg(long)]
+        refresh_seconds: Option<u64>,
+        /// CSS selector that confirms account access after a scheduled visit.
+        #[arg(long)]
+        ready_selector: Option<String>,
+    },
+    /// Print the session viewer URL. Use --open for a local browser.
+    Watch {
+        id: String,
+        #[arg(long)]
+        open: bool,
+    },
+    /// Acquire agent control. The result contains the private lease ID.
+    Acquire { id: String },
+    /// Renew the current lease.
+    Renew { id: String },
+    /// Release the current lease.
+    Release { id: String },
+    /// Read the current page under the current lease.
+    Read { id: String },
+    /// Navigate the leased browser to a URL.
+    Navigate { id: String, url: Url },
+    /// Click an element identified by its CSS selector.
+    Click { id: String, selector: String },
+    /// Fill an element with the exact UTF-8 text supplied on stdin.
+    Fill { id: String, selector: String },
+    /// Pause for human authentication.
+    Challenge { id: String },
+    /// Print installation instructions for the companion skill.
+    Skill,
+}
+
+fn base_url() -> Result<Url> {
+    let url = Url::parse(
+        &env::var("BROWSER_SESSIONS_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()),
+    )?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "BROWSER_SESSIONS_URL must be an HTTP(S) URL without credentials, query, or fragment"
+                .into(),
+        );
+    }
+    Ok(url)
+}
+
+fn endpoint(base: &Url, parts: &[&str]) -> Result<Url> {
+    let mut url = base.clone();
+    let mut path = url.path_segments_mut().map_err(|_| "invalid service URL")?;
+    path.pop_if_empty();
+    for part in parts {
+        if part.is_empty() || *part == "." || *part == ".." || part.contains('/') {
+            return Err("invalid session identifier".into());
+        }
+        path.push(part);
+    }
+    drop(path);
+    Ok(url)
+}
+
+struct Service {
+    base: Url,
+    http: ureq::Agent,
+    token: String,
+}
+
+impl Service {
+    fn connect(base: Url) -> Result<Self> {
+        let token = env::var("BROWSER_SESSIONS_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("set BROWSER_SESSIONS_TOKEN to a service API token")?;
+        let http = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(45)))
+            .build()
+            .into();
+        Ok(Self { base, http, token })
+    }
+
+    fn request(&self, path: &[&str], body: Option<Value>, leased: bool) -> Result<Value> {
+        let url = endpoint(&self.base, path)?;
+        let auth = format!("Bearer {}", self.token);
+        let mut response = if let Some(payload) = body {
+            let mut req = self.http.post(url.as_str()).header("Authorization", auth);
+            if leased {
+                let lease = env::var("BROWSER_SESSIONS_LEASE")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("set BROWSER_SESSIONS_LEASE to the acquired lease ID")?;
+                req = req.header("X-Session-Lease", lease);
+            }
+            req.send_json(payload)?
+        } else {
+            self.http
+                .get(url.as_str())
+                .header("Authorization", auth)
+                .call()?
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let reason = response
+                .body_mut()
+                .with_config()
+                .limit(8192)
+                .read_json::<Value>()
+                .ok()
+                .and_then(|json| json.get("error")?.as_str().map(str::to_owned))
+                .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").into());
+            return Err(format!("HTTP {}: {reason}", status.as_u16()).into());
+        }
+        if status.as_u16() == 204 {
+            return Ok(json!({"ok":true}));
+        }
+        Ok(response
+            .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_json()?)
+    }
+}
+
+impl Operation {
+    fn execute(self, service: &Service) -> Result<Value> {
+        match self {
+            Self::List => service.request(&["api", "sessions"], None, false),
+            Self::Inspect { id } => service.request(&["api", "sessions", &id], None, false),
+            Self::Create {
+                id,
+                label,
+                url,
+                refresh_seconds,
+                ready_selector,
+            } => {
+                let mut data = json!({"id":id,"label":label,"url":url.as_str()});
+                if let Some(v) = refresh_seconds {
+                    data["refresh_seconds"] = v.into();
+                }
+                if let Some(v) = ready_selector {
+                    data["ready_selector"] = v.into();
+                }
+                service.request(&["api", "sessions"], Some(data), false)
+            }
+            Self::Acquire { id } => {
+                service.request(&["api", "sessions", &id, "acquire"], Some(json!({})), false)
+            }
+            Self::Renew { id } => {
+                service.request(&["api", "sessions", &id, "renew"], Some(json!({})), true)
+            }
+            Self::Release { id } => {
+                service.request(&["api", "sessions", &id, "release"], Some(json!({})), true)
+            }
+            command => {
+                let (id, data) = match command {
+                    Self::Read { id } => (id, json!({"action":"read"})),
+                    Self::Navigate { id, url } => {
+                        (id, json!({"action":"navigate","url":url.as_str()}))
+                    }
+                    Self::Click { id, selector } => {
+                        (id, json!({"action":"click","selector":selector}))
+                    }
+                    Self::Fill { id, selector } => {
+                        if io::stdin().is_terminal() {
+                            return Err("pipe the exact field value to stdin".into());
+                        }
+                        let mut text = String::new();
+                        io::stdin().take(65537).read_to_string(&mut text)?;
+                        if text.len() > 65536 {
+                            return Err("field value exceeds 65536 bytes".into());
+                        }
+                        (id, json!({"action":"fill","selector":selector,"text":text}))
+                    }
+                    Self::Challenge { id } => (id, json!({"action":"challenge"})),
+                    _ => return Err("unexpected local operation".into()),
+                };
+                service.request(&["api", "sessions", &id, "action"], Some(data), true)
+            }
+        }
+    }
+}
+
+fn run(cli: Cli, agent: bool) -> Result<()> {
+    let mut out = io::stdout().lock();
+    match cli.command {
+        Operation::Skill => out.write_all(SKILL.as_bytes())?,
+        Operation::Watch { id, open } => {
+            let mut url = base_url()?;
+            if id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(
+                    "session ID requires 1 to 64 lowercase letters, digits or hyphens".into(),
+                );
+            }
+            url.set_fragment(Some(&format!("/sessions/{id}")));
+            if open {
+                open::that(url.as_str())?;
+            }
+            writeln!(out, "{url}")?;
+        }
+        cmd => {
+            let list = matches!(cmd, Operation::List);
+            let response = cmd.execute(&Service::connect(base_url()?)?)?;
+            if cli.json || agent {
+                serde_json::to_writer(&mut out, &response)?;
+            } else if list {
+                let sessions = response
+                    .as_array()
+                    .ok_or("invalid session list from service")?;
+                if sessions.is_empty() {
+                    writeln!(out, "No sessions available.")?;
+                    return Ok(());
+                }
+                let mut table = Table::new();
+                let width = terminal_size::terminal_size()
+                    .map(|(w, _)| w.0)
+                    .unwrap_or(100);
+                table
+                    .load_style(UTF8_HORIZONTAL_ONLY)
+                    .set_content_arrangement(ContentArrangement::Dynamic)
+                    .set_width(width)
+                    .set_header(["ID", "Label", "Status", "Controller"]);
+                for session in sessions {
+                    table.add_row(["id", "label", "status", "controller"].map(|key| {
+                        session[key]
+                            .as_str()
+                            .unwrap_or("—")
+                            .replace(char::is_control, " ")
+                    }));
+                }
+                write!(out, "{table}")?;
+            } else {
+                serde_json::to_writer_pretty(&mut out, &response)?;
+            }
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let agent = env::var("AGENT")
+        .is_ok_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let width = terminal_size::terminal_size()
+        .map(|(w, _)| usize::from(w.0))
+        .unwrap_or(100);
+    let parsed = Cli::command()
+        .term_width(if agent { 0 } else { width })
+        .try_get_matches()
+        .and_then(|m| Cli::from_arg_matches(&m));
+    let cli = match parsed {
+        Ok(cli) => cli,
+        Err(e) => {
+            if agent && e.kind() == clap::error::ErrorKind::DisplayHelp {
+                println!(
+                    "ALERT: Agents must read `AGENT=1 agent-browser-sessions skill` before using this tool."
+                );
+            }
+            e.exit()
+        }
+    };
+    match run(cli, agent) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ERR: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_skill_documents_commands_and_options() {
+        let skill = include_str!("../../../skills/agent-browser-sessions/SKILL.md");
+        assert!(skill.starts_with("---\nname: agent-browser-sessions\n"));
+        let cli = Cli::command();
+        for command in cli.get_subcommands() {
+            assert!(skill.contains(command.get_name()), "{}", command.get_name());
+            for option in command.get_arguments().filter_map(|arg| arg.get_long()) {
+                assert!(skill.contains(&format!("--{option}")), "missing --{option}");
+            }
+        }
+    }
+}
