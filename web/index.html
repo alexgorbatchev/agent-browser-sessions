@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Browser sessions</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <a class="brand" href="#/" aria-label="Browser sessions home">
+      <span class="brand-icon" aria-hidden="true"><i></i></span>
+      Browser sessions
+    </a>
+    <button id="sign-out" class="quiet" hidden>Disconnect</button>
+  </header>
+  <main>
+    <p id="notice" class="notice" role="alert" hidden></p>
+    <section id="auth" class="access" hidden>
+      <h1>Connect</h1>
+      <form id="connect">
+        <label for="credential">Browser sessions access token</label>
+        <input id="credential" type="password" required autocomplete="off" spellcheck="false">
+        <button type="submit" class="primary">Connect</button>
+      </form>
+    </section>
+    <section id="overview">
+      <div class="heading">
+        <div><h1>Sessions</h1><p id="summary" class="summary" aria-live="polite">Connecting…</p></div>
+        <div class="actions"><label class="search" id="search-field" hidden>
+          <span class="glass" aria-hidden="true"></span>
+          <input id="filter" type="search" placeholder="Find a session" aria-label="Find a session" autocomplete="off">
+        </label><button id="new-session" class="primary" hidden>New session</button></div>
+      </div>
+      <div id="cards" class="grid"></div>
+      <div id="empty" class="empty" hidden></div>
+    </section>
+    <section id="detail" hidden>
+      <a class="back" href="#/">← All sessions</a>
+      <div class="heading">
+        <div><h1 id="name"></h1><div class="detail-meta"><span id="mode" role="status"></span><p id="details"></p></div></div>
+        <button id="control" class="primary" hidden>Take control</button>
+      </div>
+      <div id="stage" class="stage">
+        <p id="stage-message" role="status">Loading preview…</p>
+      </div>
+      <form id="remote-input" class="remote-input" hidden>
+        <label for="type-text">Type into the browser</label>
+        <div class="actions"><input id="type-text" type="password" autocomplete="off" spellcheck="false">
+        <button type="submit">Send text</button>
+        <button type="button" data-key="Tab">Tab</button><button type="button" data-key="Enter">Enter</button></div>
+      </form>
+    </section>
+  </main>
+  <template id="session-card">
+    <a class="card">
+      <div class="preview"><span class="frame-label"></span><time hidden></time></div>
+      <div class="card-body"><div class="status"></div><h2></h2><p></p></div>
+    </a>
+  </template>
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <form id="create-session">
+      <h2 id="create-title">New session</h2>
+      <label>Account name<input name="label" required maxlength="100" placeholder="Shopping account"></label>
+      <label>Session ID<input name="id" required maxlength="64" pattern="[a-z0-9\-]+" placeholder="shopping" title="Use lowercase letters, digits and hyphens."></label>
+      <label>Starting page<input name="url" type="url" required placeholder="https://example.com/account"></label>
+      <details><summary>Scheduled checks</summary>
+        <label>Interval in seconds<input name="interval" type="number" min="30" step="1" placeholder="Off"></label>
+        <label>Signed-in element (CSS selector)<input name="selector" placeholder="e.g. #account-menu"></label>
+      </details>
+      <p id="create-error" class="notice" role="alert" hidden></p>
+      <div class="actions"><button type="button" id="cancel-create">Cancel</button><button type="submit" class="primary">Create session</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
