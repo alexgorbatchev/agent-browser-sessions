@@ -8,3 +8,5 @@ crates/*/target
 !web/**
 !skills/
 !skills/**
+!distribution/
+!distribution/chromium-policies.json

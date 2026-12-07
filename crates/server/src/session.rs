@@ -1,6 +1,7 @@
 use crate::{
     access::{Result, bad, stale},
     browser::{Browser, Page},
+    desktop::Desktop,
     egress,
 };
 use serde::{Deserialize, Serialize};
@@ -90,12 +91,13 @@ pub struct Lease {
     pub id: String,
     pub user: String,
     pub human: bool,
+    pub desktop: Option<Desktop>,
     until: Instant,
     max: Instant,
 }
 #[derive(Serialize)]
 pub struct Receipt {
-    lease_id: String,
+    pub lease_id: String,
     expires_at: u64,
     max_until: u64,
 }
@@ -107,6 +109,7 @@ impl Lease {
             id: Uuid::new_v4().to_string(),
             user: user.to_owned(),
             human,
+            desktop: None,
             until: start + Duration::from_secs(90),
             max,
         }

@@ -1,3 +1,4 @@
+use crate::desktop::Display;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Client, Method};
@@ -21,6 +22,7 @@ pub struct Browser {
     child: Child,
     client: Client,
     endpoint: String,
+    pub display: Display,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +43,7 @@ impl Browser {
     pub async fn launch(profile: &Path, proxy: SocketAddr) -> Result<Self> {
         tokio::fs::create_dir_all(profile).await?;
         let profile = tokio::fs::canonicalize(profile).await?;
+        let display = Display::start().await?;
         let socket = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = socket.local_addr()?.port();
         drop(socket);
@@ -50,6 +53,8 @@ impl Browser {
         .env_remove("SESSIONS_ADMIN_TOKEN")
         .env_remove("SESSIONS_AGENTS_FILE")
         .env_remove("SESSIONS_NOTIFICATION_WEBHOOK")
+        .env("DISPLAY", &display.name)
+        .env("XAUTHORITY", &display.authority)
         .arg(format!("--port={port}"))
         .arg("--allowed-ips=127.0.0.1")
         .stdout(Stdio::null())
@@ -81,8 +86,9 @@ impl Browser {
             sleep(Duration::from_millis(60)).await;
         }
         let args = vec![
-            "--headless=new".to_owned(),
-            "--remote-debugging-pipe".into(),
+            "--remote-debugging-pipe".to_owned(),
+            "--ozone-platform=x11".into(),
+            "--window-position=0,0".into(),
             "--window-size=1280,800".into(),
             "--force-device-scale-factor=1".into(),
             "--no-first-run".into(),
@@ -123,14 +129,18 @@ impl Browser {
             child,
             client,
             endpoint: format!("{endpoint}/session/{id}"),
+            display,
         })
     }
     pub fn alive(&mut self) -> bool {
-        self.healthy.load(Ordering::Relaxed) && matches!(self.child.try_wait(), Ok(None))
+        self.healthy.load(Ordering::Relaxed)
+            && matches!(self.child.try_wait(), Ok(None))
+            && self.display.alive()
     }
     pub async fn close(mut self) {
         let _ = self.client.delete(&self.endpoint).send().await;
         let _ = self.child.kill().await;
+        self.display.close().await;
     }
     async fn cmd(&self, method: Method, path: &str, params: Value) -> Result<Value> {
         let mut req = self

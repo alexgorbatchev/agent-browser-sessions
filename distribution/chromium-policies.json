@@ -1,0 +1,4 @@
+{
+  "AllowFileSelectionDialogs": false,
+  "URLBlocklist": ["file://*"]
+}

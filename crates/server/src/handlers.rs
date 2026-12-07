@@ -1,5 +1,6 @@
 use crate::{
     access::{Error, Result, bad, busy, fail, private},
+    desktop,
     egress::website,
     session::{Lease, Profile, Receipt, Session, View, now},
     store::{Shared, lease_header},
@@ -65,8 +66,13 @@ pub async fn takeover(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<Receipt>> {
-    claim(&st, &h, &id, true).await
+) -> Result<Response> {
+    let receipt = claim(&st, &h, &id, true).await?;
+    Ok((
+        [(header::SET_COOKIE, desktop::cookie(&id, &receipt.lease_id)?)],
+        receipt,
+    )
+        .into_response())
 }
 
 async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json<Receipt>> {
@@ -123,6 +129,9 @@ pub async fn release(
     let mut s = st.get(&h, &id).await?;
     let human = s.lease(&p.name, lease_header(&h)?)?.human;
     if human {
+        if let Some(mut desktop) = s.lease.as_mut().and_then(|lease| lease.desktop.take()) {
+            desktop.stop().await;
+        }
         let url = s.profile.url.clone();
         let sel = s.profile.ready_selector.clone();
         let b = s.browser.as_ref().ok_or_else(fail)?;

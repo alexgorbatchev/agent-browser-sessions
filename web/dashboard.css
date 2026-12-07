@@ -86,11 +86,9 @@ h2 { font-size: 1.17rem; line-height: 1.35; letter-spacing: -.025em; }
 .stage { position: relative; min-height: 11rem; overflow: hidden; width: 100%; background: #090d0f; }
 .stage:has(img) { min-height: 0; }
 .stage img { height: auto; max-height: 62vh; }
-.stage.control img { cursor: crosshair; }
+.stage iframe { display: block; width: 100%; height: clamp(22rem, 65vh, 52rem); border: 0; }
 .stage p { padding: 1rem; }
 .back { display: inline-flex; color: var(--accent); font-size: .9rem; margin-bottom: 1.2rem; }
-.remote-input { margin-top: 1rem; }
-.remote-input label { margin-bottom: .45rem; }
 label { display: block; color: #c9d2d3; font-size: .9rem; font-weight: 540; }
 .notice { font-size: .92rem; padding: .72rem .9rem; border: 1px solid #795443; border-radius: .45rem; color: #ffcead; margin-bottom: 1rem; background: #30231e; }
 .access { max-width: 27rem; margin: clamp(1rem, 6vh, 5rem) auto; padding: clamp(1.3rem, 4vw, 2.1rem); border: 1px solid var(--border); background: var(--surface); border-radius: .8rem; }
@@ -108,5 +106,4 @@ dialog .actions { justify-content: end; }
   .heading .actions { flex-grow: 1; }
   .search { flex: 1; }
   .search input { width: 100%; min-width: 8rem; }
-  .remote-input input { flex: 1 1 100%; }
 }

@@ -1,0 +1,402 @@
+use crate::{
+    access::{Error, Result, fail},
+    store::Shared,
+};
+use anyhow::{Context, ensure};
+use axum::{
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, Version, header},
+    response::Response,
+};
+use hyper_util::rt::TokioIo;
+use rustix::process::{Pid, Signal, kill_process};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    process::{Child, Command},
+    sync::oneshot,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+const COOKIE: &str = "sessions_desktop";
+const STARTUP: Duration = Duration::from_secs(5);
+
+/// Chromium keeps this display for its whole lifetime. Only a human lease can
+/// start a streaming server on it.
+pub struct Display {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+    pub name: String,
+    pub authority: PathBuf,
+}
+
+impl Display {
+    pub async fn start() -> anyhow::Result<Self> {
+        let directory = tempfile::Builder::new().prefix("sessions-x11-").tempdir()?;
+        let authority = directory.path().join("authority");
+        let cookie = Uuid::new_v4().simple().to_string();
+        authorize_display(&authority, ":0", &cookie).await?;
+        let mut child = Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "1280x800x24",
+                "-nolisten",
+                "tcp",
+                "-noreset",
+                "-auth",
+            ])
+            .arg(&authority)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("start private X display")?;
+        let mut number = String::new();
+        let ready = timeout(
+            STARTUP,
+            BufReader::new(child.stdout.take().context("missing X display pipe")?)
+                .read_line(&mut number),
+        )
+        .await;
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _directory = directory;
+            tokio::select! {
+                _ = child.wait() => {}
+                _ = stopped => {
+                    if let Some(pid) = child.id().and_then(|pid| Pid::from_raw(pid as i32)) {
+                        let _ = kill_process(pid, Signal::TERM);
+                    }
+                    if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                        let _ = child.kill().await;
+                    }
+                }
+            }
+        });
+        ready??;
+        let number: u16 = number
+            .trim()
+            .parse()
+            .context("allocate private X display")?;
+        let name = format!(":{number}");
+        if name != ":0" {
+            authorize_display(&authority, &name, &cookie).await?;
+        }
+        Ok(Self {
+            stop,
+            task,
+            name,
+            authority,
+        })
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    pub async fn close(self) {
+        let _ = self.stop.send(());
+        let _ = self.task.await;
+    }
+}
+
+async fn authorize_display(path: &Path, name: &str, cookie: &str) -> anyhow::Result<()> {
+    let mut command = Command::new("xauth")
+        .args(["-q", "-f"])
+        .arg(path)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = command.stdin.take().context("missing xauth input")?;
+    input
+        .write_all(format!("add {name} . {cookie}\n").as_bytes())
+        .await?;
+    drop(input);
+    ensure!(
+        timeout(STARTUP, command.wait()).await??.success(),
+        "authorize private X display"
+    );
+    Ok(())
+}
+
+pub struct Desktop {
+    child: Child,
+    socket: PathBuf,
+    _directory: TempDir,
+}
+
+impl Desktop {
+    fn start(display: &Display, id: &str) -> anyhow::Result<Self> {
+        let directory = tempfile::Builder::new()
+            .prefix("sessions-view-")
+            .tempdir()?;
+        let socket = directory.path().join("stream");
+        let binary = std::env::var_os("SESSIONS_SELKIES").unwrap_or_else(|| "selkies".into());
+        let child = Command::new(binary)
+            // An explicit server argument attaches to the existing display.
+            .arg("--enable-https=false")
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("HOME", directory.path())
+            .env("DISPLAY", &display.name)
+            .env("XAUTHORITY", &display.authority)
+            .env("SELKIES_UNIX_SOCKET", &socket)
+            // The private socket is reachable only through the lease-authenticated proxy.
+            .env("SELKIES_ENABLE_BASIC_AUTH", "false")
+            .env("SELKIES_SUBFOLDER", format!("/desktop/{id}"))
+            .env("SELKIES_MODE", "websockets")
+            .env("SELKIES_ENCODER", "jpeg")
+            .env("SELKIES_FRAMERATE", "30")
+            .env("SELKIES_MANUAL_WIDTH", "1280")
+            .env("SELKIES_MANUAL_HEIGHT", "800")
+            .env("SELKIES_AUDIO_ENABLED", "false|locked")
+            .env("SELKIES_MICROPHONE_ENABLED", "false|locked")
+            .env("SELKIES_WEBCAM_ENABLED", "false|locked")
+            .env("SELKIES_GAMEPAD_ENABLED", "false|locked")
+            .env("SELKIES_SECOND_SCREEN", "false|locked")
+            .env("SELKIES_ENABLE_SHARING", "false")
+            .env("SELKIES_COMMAND_ENABLED", "false")
+            .env("SELKIES_FILE_TRANSFERS", "none")
+            .env("SELKIES_ENABLE_CLIPBOARD", "in")
+            .env("SELKIES_UI_SIDEBAR_SHOW_APPS", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_FILES", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_SHARING", "false")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("start Selkies viewer")?;
+        Ok(Self {
+            child,
+            socket,
+            _directory: directory,
+        })
+    }
+
+    pub async fn stop(&mut self) {
+        let _ = self.child.kill().await;
+    }
+
+    async fn connect(&mut self) -> anyhow::Result<UnixStream> {
+        timeout(STARTUP, async {
+            loop {
+                ensure!(self.child.try_wait()?.is_none(), "Selkies stopped");
+                if let Ok(stream) = UnixStream::connect(&self.socket).await {
+                    return Ok(stream);
+                }
+                sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await?
+    }
+}
+
+pub fn cookie(id: &str, lease: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={lease}; Max-Age=1800; Path=/desktop/{id}/; HttpOnly; Secure; SameSite=Strict"
+    ))
+    .map_err(|_| fail())
+}
+
+fn credential(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(key, value)| (key == COOKIE).then_some(value))
+}
+
+fn allowed_asset(asset: &str, websocket: bool) -> bool {
+    if websocket {
+        return asset == "api/websockets";
+    }
+    matches!(
+        asset,
+        "" | "index.html"
+            | "api/status"
+            | "selkies-core.js"
+            | "icon.png"
+            | "icon-512.png"
+            | "favicon.ico"
+            | "manifest.json"
+            | "selkies.svg"
+    ) || asset.strip_prefix("assets/").is_some_and(|name| {
+        !name.is_empty()
+            && !name.contains("..")
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c))
+    })
+}
+
+pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Response> {
+    let denied = || Error(StatusCode::NOT_FOUND, "private viewer unavailable");
+    let (id, asset) = request
+        .uri()
+        .path()
+        .strip_prefix("/desktop/")
+        .and_then(|path| path.split_once('/'))
+        .ok_or_else(denied)?;
+    let websocket = request
+        .headers()
+        .get(header::UPGRADE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    if !allowed_asset(asset, websocket) {
+        return Err(denied());
+    }
+    let key = credential(request.headers()).ok_or_else(denied)?;
+    let handle = st
+        .sessions
+        .read()
+        .await
+        .get(id)
+        .cloned()
+        .ok_or_else(denied)?;
+    let stream = {
+        let mut session = handle.lock().await;
+        session.expire();
+        let session = &mut *session;
+        let lease = session
+            .lease
+            .as_mut()
+            .filter(|lease| lease.human && bool::from(lease.id.as_bytes().ct_eq(key.as_bytes())))
+            .ok_or_else(denied)?;
+        let browser = session.browser.as_ref().ok_or_else(fail)?;
+        if lease.desktop.is_none() {
+            lease.desktop = Some(Desktop::start(&browser.display, id)?);
+        }
+        let desktop = lease.desktop.as_mut().ok_or_else(fail)?;
+        match desktop.connect().await {
+            Ok(stream) => stream,
+            Err(error) => {
+                lease.desktop = None;
+                return Err(error.into());
+            }
+        }
+    };
+
+    let upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
+    let mut forward = Request::new(Body::empty());
+    *forward.version_mut() = Version::HTTP_11;
+    *forward.method_mut() = request.method().clone();
+    *forward.uri_mut() = request
+        .uri()
+        .path_and_query()
+        .ok_or_else(denied)?
+        .as_str()
+        .parse()
+        .map_err(|_| denied())?;
+    for header in [
+        header::HOST,
+        header::ORIGIN,
+        header::ACCEPT_ENCODING,
+        header::SEC_WEBSOCKET_KEY,
+        header::SEC_WEBSOCKET_VERSION,
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::HeaderName::from_static("sec-fetch-site"),
+        header::HeaderName::from_static("x-forwarded-proto"),
+    ] {
+        for value in request.headers().get_all(&header) {
+            forward.headers_mut().append(&header, value.clone());
+        }
+    }
+    if !forward.headers().contains_key(header::HOST)
+        && let Some(authority) = request.uri().authority()
+        && let Ok(host) = HeaderValue::from_str(authority.as_str())
+    {
+        forward.headers_mut().insert(header::HOST, host);
+    }
+    if websocket {
+        forward
+            .headers_mut()
+            .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        forward
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    } else {
+        forward
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| fail())?;
+    tokio::spawn(async move {
+        let _ = connection.with_upgrades().await;
+    });
+    let mut response = timeout(STARTUP, sender.send_request(forward))
+        .await
+        .map_err(|_| fail())?
+        .map_err(|_| fail())?;
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS
+        && let Some(client) = upgrade
+    {
+        let server = hyper::upgrade::on(&mut response);
+        tokio::spawn(async move {
+            if let Ok((client, server)) = tokio::try_join!(client, server) {
+                let _ = tokio::io::copy_bidirectional(
+                    &mut TokioIo::new(client),
+                    &mut TokioIo::new(server),
+                )
+                .await;
+            }
+        });
+    }
+    response.headers_mut().remove(header::SET_COOKIE);
+    Ok(response.map(Body::new))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_accepts_only_streaming_and_client_assets() {
+        assert!(allowed_asset("", false));
+        assert!(allowed_asset("api/status", false));
+        assert!(allowed_asset("api/websockets", true));
+        assert!(!allowed_asset("api/websockets", false));
+        assert!(!allowed_asset("api/status", true));
+        assert!(!allowed_asset("api/tokens", false));
+        assert!(!allowed_asset("assets/../api/tokens", false));
+        assert!(!allowed_asset("assets/%2e%2e/api/tokens", false));
+    }
+
+    #[test]
+    fn desktop_cookie_is_path_scoped_and_does_not_match_other_credentials() {
+        let value = cookie("orders", "test-key").unwrap();
+        assert_eq!(
+            value,
+            "sessions_desktop=test-key; Max-Age=1800; Path=/desktop/orders/; HttpOnly; Secure; SameSite=Strict"
+        );
+        let mut headers = HeaderMap::new();
+        headers.append(header::COOKIE, HeaderValue::from_static("another=test-key"));
+        assert_eq!(credential(&headers), None);
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static("one=two; sessions_desktop=test-key"),
+        );
+        assert_eq!(credential(&headers), Some("test-key"));
+    }
+}

@@ -1,4 +1,5 @@
 """Exercise the service as separate HTTP clients, including a server restart."""
+import base64
 import json
 import os
 import secrets
@@ -19,6 +20,27 @@ from pathlib import Path
 ADMIN, READER, EDITOR = [secrets.token_hex(24) for _ in range(3)]
 PROFILE = {"id": "orders", "label": "Orders", "url": "https://example.org/", "ready_selector": "main"}
 BINARY = sys.argv[1]
+
+
+@contextmanager
+def desktop_socket(addr, lease):
+    host, port = addr.split(":")
+    nonce = base64.b64encode(secrets.token_bytes(16)).decode()
+    with socket.create_connection((host, int(port)), timeout=5) as conn, conn.makefile("rb") as stream:
+        conn.sendall((
+            f"GET /desktop/orders/api/websockets HTTP/1.1\r\nHost: {addr}\r\n"
+            "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+            f"Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n"
+            f"Cookie: sessions_desktop={lease}\r\n\r\n"
+        ).encode())
+        assert stream.readline().startswith(b"HTTP/1.1 101")
+        while (line := stream.readline()) and line != b"\r\n":
+            pass
+        assert line == b"\r\n"
+        assert stream.read(7) == b"\x82\x05frame"
+        conn.sendall(b"\x82\x82mask\x02\x0a")
+        assert stream.read(4) == b"\x82\x02ok"
+        yield stream
 
 
 class Notice(BaseHTTPRequestHandler):
@@ -72,6 +94,9 @@ def run(tmp):
     driver = tmp / "driver"
     shutil.copyfile(Path(__file__).with_name("driver.py"), driver)
     driver.chmod(0o700)
+    viewer = tmp / "selkies"
+    shutil.copyfile(Path(__file__).with_name("selkies.py"), viewer)
+    viewer.chmod(0o700)
     grants = tmp / "grants.json"
     grants.write_text(json.dumps([
         {"name": "reporter", "token": READER, "sessions": ["orders"]},
@@ -81,16 +106,19 @@ def run(tmp):
     hook.events = []
     threading.Thread(target=hook.serve_forever, daemon=True).start()
     env = {**os.environ, "SESSIONS_BIND": free_address(), "SESSIONS_CHROMEDRIVER": str(driver),
+           "SESSIONS_SELKIES": str(viewer),
            "SESSIONS_DATA_DIR": str(tmp / "data"), "SESSIONS_AGENTS_FILE": str(grants),
            "SESSIONS_ADMIN_TOKEN": ADMIN, "SESSIONS_NOTIFICATION_WEBHOOK": f"http://127.0.0.1:{hook.server_port}/notify"}
 
-    def request(path, body=None, token=ADMIN, lease=None, status=200):
+    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None):
         url = "http://" + env["SESSIONS_BIND"] + path
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
         if lease:
             headers["X-Session-Lease"] = lease
+        if desktop_cookie:
+            headers["Cookie"] = "sessions_desktop=" + desktop_cookie
         req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, headers)
         try:
             resp = urllib.request.urlopen(req, timeout=10)
@@ -100,6 +128,8 @@ def run(tmp):
             data = resp.read()
             assert resp.status == status, (path, status, resp.status, data[:512])
             assert resp.headers["Cache-Control"] == "no-store"
+            if path.startswith("/desktop/"):
+                assert "Set-Cookie" not in resp.headers
             if resp.headers.get_content_type() == "application/json":
                 return json.loads(data)
             if resp.headers.get_content_type() == "image/png":
@@ -162,6 +192,10 @@ def run(tmp):
         session("/takeover", {}, status=409)
         session("/action", {"action": "read"}, EDITOR, lease, status=409)
         assert session("")["status"] == "private"
+        request("/desktop/orders/", status=404)
+        request("/desktop/orders/", token=EDITOR, desktop_cookie=lease, status=404)
+        request("/desktop/healthy/", desktop_cookie=human, status=404)
+        request("/desktop/orders/api/tokens", desktop_cookie=human, status=404)
         session("/watch", status=423)
         session("/thumbnail", lease=human, status=423)
         session("/watch", lease=human)
@@ -169,7 +203,11 @@ def run(tmp):
                     {"action": "scroll", "x": 0, "y": 320}, {"action": "text", "text": "hello"}]:
             session("/action", cmd, lease=human)
         session("/action", {"action": "key", "key": "unsupported"}, lease=human, status=502)
-        assert session("/release", {}, lease=human)["status"] == "idle"
+        assert request("/desktop/orders/", desktop_cookie=human) == b"Private viewer"
+        with desktop_socket(env["SESSIONS_BIND"], human) as stream:
+            assert session("/release", {}, lease=human)["status"] == "idle"
+            assert stream.read(1) == b""
+        request("/desktop/orders/", desktop_cookie=human, status=404)
         lease = session("/acquire", {}, READER)["lease_id"]
         session("/action", {"action": "challenge"}, READER, lease)
         session("/acquire", {}, READER, status=423)

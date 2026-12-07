@@ -46,13 +46,8 @@
       </div>
       <div id="stage" class="stage">
         <p id="stage-message" role="status">Loading preview…</p>
+        <iframe id="desktop" title="Selkies remote browser" allow="clipboard-read; clipboard-write; fullscreen" hidden></iframe>
       </div>
-      <form id="remote-input" class="remote-input" hidden>
-        <label for="type-text">Type into the browser</label>
-        <div class="actions"><input id="type-text" type="password" autocomplete="off" spellcheck="false">
-        <button type="submit">Send text</button>
-        <button type="button" data-key="Tab">Tab</button><button type="button" data-key="Enter">Enter</button></div>
-      </form>
     </section>
   </main>
   <template id="session-card">

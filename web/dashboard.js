@@ -13,7 +13,6 @@ let updating = false;
 let framePending = false;
 let listError = "";
 let frameTimer, listTimer, renewalTimer;
-let actionQueue = Promise.resolve();
 const cardViews = new Map();
 const frames = new Map();
 
@@ -71,12 +70,9 @@ function displayFrame(container, snapshot, alt) {
 function revokeUI() {
   clearInterval(renewalTimer);
   control = null;
-  actionQueue = Promise.resolve();
   clearFrame($("stage"));
-  $("type-text").value = "";
-  $("stage").classList.remove("control");
-  $("stage").removeAttribute("tabindex");
-  $("remote-input").hidden = true;
+  $("desktop").hidden = true;
+  $("desktop").removeAttribute("src");
 }
 
 function abandon() {
@@ -198,35 +194,32 @@ function detail(session) {
   $("name").textContent = session?.label ?? selected();
   document.title = $("name").textContent + " · Browser sessions";
   const own = control?.id === session?.id && !!control;
-  const protectedFrame = !session || (masked(session.status) && !own);
-  if (protectedFrame) clearFrame($("stage"));
+  const protectedFrame = !session || masked(session.status);
+  if (own || protectedFrame) clearFrame($("stage"));
+  $("desktop").hidden = !own;
   $("details").textContent = session ? [!own && label(session.status), session.controller,
     session.last_checked && "Checked " + dateText(session.last_checked)].filter(Boolean).join(" · ") : "";
   $("control").hidden = role !== "operator" || !session || (!own && session.status === "private");
   $("control").textContent = own ? "Release control" : "Take control";
   $("control").title = !own && session?.status === "active" ? "End the current agent lease and enter private control" : "";
-  $("remote-input").hidden = !own;
-  $("stage").classList.toggle("control", own);
-  if (own) $("stage").tabIndex = 0;
-  else $("stage").removeAttribute("tabindex");
   $("mode").textContent = !session ? "" : own ? "Private control · Other viewers cannot watch."
     : "Watch only";
   const fallback = !session ? "Session unavailable." : protectedFrame ? "Preview hidden during sign-in or private control."
     : session.status === "idle" ? "No active browser." : "Waiting for the browser…";
-  message("stage-message", frames.has($("stage")) ? "" : fallback);
+  message("stage-message", own || frames.has($("stage")) ? "" : fallback);
 }
 
 async function refreshDetailFrame() {
   const id = selected();
   const session = sessions.find(s => s.id === id);
-  if (!session || framePending || document.hidden || (masked(session.status) && control?.id !== id)) return;
+  if (!session || framePending || document.hidden || control?.id === id || masked(session.status)) return;
   const stamp = revision;
   framePending = true;
   try {
-    const blob = await request(base(id) + "/watch", {image: true, lease: control?.key});
+    const blob = await request(base(id) + "/watch", {image: true});
     if (stamp !== revision || selected() !== id || !role) return;
     const latest = sessions.find(s => s.id === id);
-    if (!latest || (masked(latest.status) && control?.id !== id)) return;
+    if (!latest || control?.id === id || masked(latest.status)) return;
     if (blob) displayFrame($("stage"), blob, "Browser viewport");
     else clearFrame($("stage"));
     detail(latest);
@@ -277,25 +270,6 @@ function route() {
   void refreshDetailFrame();
 }
 
-function act(command) {
-  const lease = control;
-  if (!lease || lease.id !== selected()) return;
-  actionQueue = actionQueue.then(() => sendAction(lease, command));
-}
-
-async function sendAction(lease, command) {
-  if (control !== lease) return;
-  try {
-    await request(base(lease.id) + "/action", {method: "POST", body: command, lease: lease.key});
-    if (control === lease) void refreshDetailFrame();
-  } catch (error) {
-    if (control !== lease) return;
-    if ([403, 409, 423].includes(error.status)) revokeUI();
-    report(error);
-    void update();
-  }
-}
-
 $("connect").addEventListener("submit", async event => {
   event.preventDefault();
   token = $("credential").value;
@@ -331,7 +305,7 @@ $("control").onclick = async () => {
     message("notice");
     if (control?.id === id) {
       const lease = control;
-      await actionQueue;
+      $("desktop").removeAttribute("src");
       await request(base(id) + "/release", {method: "POST", body: {}, lease: lease.key});
       if (control === lease) revokeUI();
     }
@@ -343,6 +317,7 @@ $("control").onclick = async () => {
         return;
       }
       control = lease;
+      $("desktop").src = "/desktop/" + encodeURIComponent(id) + "/";
       renewalTimer = setInterval(async () => {
         if (document.hidden) return;
         try { await request(base(id) + "/renew", {method: "POST", body: {}, lease: lease.key}); }
@@ -358,6 +333,9 @@ $("control").onclick = async () => {
     detail(sessions.find(s => s.id === selected()));
     void refreshDetailFrame();
   } catch (error) {
+    if (control?.id === id && ![401, 403, 409].includes(error.status)) {
+      $("desktop").src = "/desktop/" + encodeURIComponent(id) + "/";
+    }
     if (control?.id === id && error.status === 423) {
       message("notice", "The signed-in page is not ready. Finish signing in and check the configured selector.");
       return;
@@ -370,40 +348,6 @@ $("control").onclick = async () => {
   }
   finally { $("control").disabled = false; }
 };
-
-// The picture may be letterboxed by the browser. Map only the displayed pixels.
-$("stage").onclick = event => {
-  const img = frames.get($("stage"))?.img;
-  if (!img?.naturalWidth || !control) return;
-  const box = img.getBoundingClientRect();
-  const scale = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
-  const x = (event.clientX - box.left - (box.width - img.naturalWidth * scale) / 2) / scale;
-  const y = (event.clientY - box.top - (box.height - img.naturalHeight * scale) / 2) / scale;
-  if (x < 0 || y < 0 || x >= img.naturalWidth || y >= img.naturalHeight) return;
-  $("stage").focus();
-  void act({action: "pointer", x: Math.floor(x), y: Math.floor(y)});
-};
-$("stage").addEventListener("wheel", event => {
-  if (!control) return;
-  event.preventDefault();
-  void act({action: "scroll", x: Math.round(event.deltaX), y: Math.round(event.deltaY)});
-}, {passive: false});
-$("stage").onkeydown = event => {
-  if (!control || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.key === "Tab") return;
-  const special = ["Enter", "Backspace", "Escape", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"];
-  if (event.key.length !== 1 && !special.includes(event.key)) return;
-  event.preventDefault();
-  void act(event.key.length === 1 ? {action: "text", text: event.key} : {action: "key", key: event.key});
-};
-$("remote-input").onsubmit = event => {
-  event.preventDefault();
-  const text = $("type-text").value;
-  $("type-text").value = "";
-  if (text) void act({action: "text", text});
-};
-for (const button of document.querySelectorAll("[data-key]")) {
-  button.onclick = () => void act({action: "key", key: button.dataset.key});
-}
 
 $("new-session").onclick = () => {
   message("create-error");

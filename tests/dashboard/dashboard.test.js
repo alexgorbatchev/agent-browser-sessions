@@ -39,7 +39,7 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
     } finally { await context.close(); }
   });
   const sessions = structuredClone(initial);
-  const state = {commands: [], thumbnails: [], watched: [], privateWatch: false, badList: false,
+  const state = {commands: [], thumbnails: [], watched: [], desktopLoads: 0, badList: false,
     blockedRelease: false, revoked: false, lease: null, renewals: 0};
   const frame = await page.screenshot();
   await context.route("http://dashboard.test/**", async route => {
@@ -49,6 +49,12 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
     if (asset) {
       const type = asset.endsWith("html") ? "text/html" : asset.endsWith("css") ? "text/css" : "application/javascript";
       return route.fulfill({body: await readFile(new URL("../../web/" + asset, import.meta.url)), contentType: type});
+    }
+    if (path.startsWith("/desktop/")) {
+      assert.equal(request.headers().authorization, undefined);
+      assert.ok(state.lease);
+      state.desktopLoads++;
+      return route.fulfill({body: '<main>Remote browser</main>', contentType: "text/html"});
     }
     if (request.headers().authorization !== "Bearer fixture-token" || state.revoked)
       return route.fulfill({status: 401, json: {error: "Invalid access token."}});
@@ -70,7 +76,6 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
       (op === "thumbnail" ? state.thumbnails : state.watched).push(id);
       if (session.status === "private" && request.headers()["x-session-lease"] !== state.lease)
         return route.fulfill({status: 423});
-      if (session.status === "private") state.privateWatch = true;
       return session.status === "idle" ? route.fulfill({status: 204}) : route.fulfill({
         contentType: "image/png", headers: {"X-Frame-Captured-At": String(Math.floor(Date.now() / 1000))}, body: frame,
       });
@@ -156,25 +161,22 @@ test("operator creates a profile and explicitly takes and releases control", asy
   await page.getByRole("heading", {name:"Example account"}).waitFor();
   assert.equal(sessions[0].refresh_seconds, 120);
   await page.getByRole("button", {name:"Take control"}).click();
-  const image = page.getByAltText("Browser viewport");
-  await image.waitFor();
-  assert.ok(state.privateWatch);
-  await image.click();
-  await page.getByLabel("Type into the browser").fill("test text");
-  await page.getByRole("button", {name:"Send text"}).click();
-  await page.getByRole("button", {name:"Tab", exact:true}).click();
-  await page.getByRole("button", {name:"Enter", exact:true}).click();
-  await t.waitFor(() => assert.equal(state.commands.length, 4));
-  assert.deepEqual(state.commands.map(c => c.action), ["pointer","text","key","key"]);
-  assert.equal(await page.getByLabel("Type into the browser").inputValue(), "");
+  const desktop = page.frameLocator('iframe[title="Selkies remote browser"]');
+  await desktop.getByText("Remote browser").waitFor();
+  const watched = state.watched.length;
+  assert.equal(await page.getByAltText("Browser viewport").count(), 0);
   state.blockedRelease = true;
   await page.getByRole("button",{name:"Release control"}).click();
   await page.getByText("The signed-in page is not ready.", {exact:false}).waitFor();
   assert.ok(state.lease);
+  await desktop.getByText("Remote browser").waitFor();
+  assert.equal(state.watched.length, watched);
+  assert.equal(state.desktopLoads, 2);
   state.blockedRelease = false;
   await page.getByRole("button",{name:"Release control"}).click();
   await page.getByText("Watch only").waitFor();
   assert.equal(state.lease, null);
+  assert.equal(await page.locator("#desktop").isVisible(), false);
   await page.getByRole("button", {name:"Take control"}).click();
   await page.getByRole("button", {name:"Release control"}).waitFor();
   await page.getByRole("link", {name:"All sessions"}).click();
@@ -196,23 +198,18 @@ test("recovers previews after a service interruption and disconnects a revoked a
   assert.equal(await page.locator(".card").count(), 0);
 });
 
-test("renews private control and responds to expired control while sending input", async t => {
+test("renews the viewer without reloading and removes it when the lease expires", async t => {
   const {page, connect, state} = await fixture(t, {initial: profiles});
   await page.clock.install();
   await connect();
   await page.getByRole("link").filter({hasText: "Private account"}).click();
   await page.getByRole("button", {name: "Take control"}).click();
-  const image = page.getByAltText("Browser viewport");
-  await image.waitFor();
+  await page.frameLocator("#desktop").getByText("Remote browser").waitFor();
   await page.clock.fastForward(20500);
   await t.waitFor(() => assert.equal(state.renewals, 1));
-  await image.click();
-  await page.keyboard.press("a");
-  await page.keyboard.press("ArrowDown");
-  await page.mouse.wheel(0, 72);
-  await t.waitFor(() => assert.deepEqual(state.commands.map(c => c.action), ["pointer", "text", "key", "scroll"]));
+  assert.equal(state.desktopLoads, 1);
   state.lease = null;
-  await page.getByRole("button", {name: "Tab", exact: true}).click();
+  await page.clock.fastForward(20000);
   await page.getByText("Watch only").waitFor();
-  assert.equal(await page.getByAltText("Browser viewport").count(), 0);
+  assert.equal(await page.locator("#desktop").getAttribute("src"), null);
 });

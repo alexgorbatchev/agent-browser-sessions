@@ -1,5 +1,6 @@
 mod access;
 mod browser;
+mod desktop;
 mod egress;
 mod handlers;
 mod scheduler;
@@ -36,6 +37,12 @@ fn routes(st: Shared, web: PathBuf) -> Router {
         .fallback_service(ServeDir::new(web))
         .layer(DefaultBodyLimit::max(96 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
+        ))
+        .route("/desktop/{id}/", get(desktop::viewer))
+        .route("/desktop/{id}/{*asset}", get(desktop::viewer))
+        .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
@@ -46,10 +53,6 @@ fn routes(st: Shared, web: PathBuf) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             header::HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
         ))
         .with_state(st)
 }
@@ -100,7 +103,9 @@ async fn main() -> Result<()> {
     task.abort();
     let handles: Vec<_> = st.sessions.read().await.values().cloned().collect();
     for handle in handles {
-        if let Some(b) = handle.lock().await.browser.take() {
+        let mut session = handle.lock().await;
+        session.lease = None;
+        if let Some(b) = session.browser.take() {
             b.close().await;
         }
     }
