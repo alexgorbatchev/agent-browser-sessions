@@ -1,0 +1,314 @@
+use crate::{
+    access::{Error, Result, bad, busy, fail, private},
+    egress::website,
+    session::{Lease, Profile, Receipt, Session, View, now},
+    store::{Shared, lease_header},
+};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+pub async fn who(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Value>> {
+    let p = st.access.auth(&h)?;
+    Ok(Json(
+        json!({"name":p.name,"role":if p.operator{"operator"}else{"agent"},"allow_input":p.allow_input}),
+    ))
+}
+pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<View>>> {
+    let p = st.access.auth(&h)?;
+    let profiles: Vec<_> = st
+        .sessions
+        .read()
+        .await
+        .iter()
+        .filter(|(id, _)| p.allowed(id))
+        .map(|(_, s)| s.clone())
+        .collect();
+    let views = futures_util::future::join_all(
+        profiles
+            .into_iter()
+            .map(|s| async move { s.lock().await.view() }),
+    )
+    .await;
+    Ok(Json(views))
+}
+pub async fn create(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(p): Json<Profile>,
+) -> Result<(StatusCode, Json<View>)> {
+    st.access.auth(&h)?.require_operator()?;
+    Ok((StatusCode::CREATED, Json(st.create(p).await?)))
+}
+pub async fn get_profile(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<View>> {
+    Ok(Json(st.get(&h, &id).await?.view()))
+}
+pub async fn acquire(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Receipt>> {
+    claim(&st, &h, &id, false).await
+}
+pub async fn takeover(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Receipt>> {
+    claim(&st, &h, &id, true).await
+}
+
+async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json<Receipt>> {
+    let p = st.access.auth(h)?;
+    if human {
+        p.require_operator()?
+    }
+    let mut s = st.get(h, id).await?;
+    s.expire();
+    if let Some(existing) = &s.lease
+        && (existing.human || !human)
+    {
+        return Err(busy());
+    }
+    if s.record.needs_sign_in && !human {
+        return Err(private());
+    }
+    // Closing the old controller is immediate: each browser command requires the
+    // live lease, and the session mutex spans the actual driver operation.
+    if human {
+        s.lease = None;
+        s.thumb = None;
+        s.record.needs_sign_in = true;
+        st.save(&s).await?;
+    }
+    let selector = s.profile.ready_selector.clone();
+    let browser = s.open(&st.dir, st.proxy).await?;
+    if !human {
+        let page = browser.page(&selector).await?;
+        ensure_page(st, &mut s, &page).await?;
+    }
+    let lease = Lease::new(&p.name, human);
+    let receipt = lease.receipt();
+    s.lease = Some(lease);
+    Ok(Json(receipt))
+}
+pub async fn renew(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Receipt>> {
+    let p = st.access.auth(&h)?;
+    let mut s = st.get(&h, &id).await?;
+    let lease = s.lease(&p.name, lease_header(&h)?)?;
+    lease.renew();
+    Ok(Json(lease.receipt()))
+}
+pub async fn release(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<View>> {
+    let p = st.access.auth(&h)?;
+    let mut s = st.get(&h, &id).await?;
+    let human = s.lease(&p.name, lease_header(&h)?)?.human;
+    if human {
+        let url = s.profile.url.clone();
+        let sel = s.profile.ready_selector.clone();
+        let b = s.browser.as_ref().ok_or_else(fail)?;
+        // Operator relinquishes private mode explicitly. Always re-open the configured
+        // starting page before restoring observers or agent access.
+        b.navigate(&url).await?;
+        let page = b.page(&sel).await?;
+        ensure_page(&st, &mut s, &page).await?;
+        if !page.ready {
+            return Err(private());
+        }
+        s.record.needs_sign_in = false;
+        s.record.notification = None;
+        s.record.error = false;
+        s.record.last_checked = Some(now());
+        st.save(&s).await?;
+    }
+    s.lease = None;
+    s.thumb = None;
+    Ok(Json(s.view()))
+}
+pub async fn abandon(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<View>> {
+    let p = st.access.auth(&h)?;
+    p.require_operator()?;
+    let mut s = st.get(&h, &id).await?;
+    if !s.lease(&p.name, lease_header(&h)?)?.human {
+        return Err(bad("operator takeover required"));
+    }
+    s.record.needs_sign_in = true;
+    s.thumb = None;
+    st.save(&s).await?;
+    s.lease = None;
+    Ok(Json(s.view()))
+}
+async fn ensure_page(st: &Shared, s: &mut Session, page: &crate::browser::Page) -> Result<()> {
+    if page.url.starts_with("chrome-error:") || page.url == "about:blank" {
+        return Err(fail());
+    }
+    if !s.protected_page(page) {
+        s.record.challenge();
+        s.thumb = None;
+        if !s.lease.as_ref().is_some_and(|l| l.human) {
+            s.lease = None;
+        }
+        st.save(s).await?;
+        return Err(private());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Navigate { url: String },
+    Click { selector: String },
+    Fill { selector: String, text: String },
+    Read,
+    Challenge,
+    Pointer { x: i32, y: i32 },
+    Text { text: String },
+    Key { key: String },
+    Scroll { x: i32, y: i32 },
+}
+pub async fn action(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(cmd): Json<Action>,
+) -> Result<Json<Value>> {
+    let p = st.access.auth(&h)?;
+    let mut s = st.get(&h, &id).await?;
+    let human = s.lease(&p.name, lease_header(&h)?)?.human;
+    if !p.allow_input && matches!(cmd, Action::Click { .. } | Action::Fill { .. }) {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "this grant permits observation only",
+        ));
+    }
+    s.last_used = Instant::now();
+    s.thumb = None;
+    let selector = s.profile.ready_selector.clone();
+    let origin = s.profile.origin();
+    if !human {
+        let b = s.browser.as_ref().ok_or_else(fail)?;
+        let page = b.page(&selector).await?;
+        ensure_page(&st, &mut s, &page).await?;
+    }
+    if matches!(cmd, Action::Challenge) {
+        s.record.challenge();
+        s.lease = None;
+        st.save(&s).await?;
+        return Ok(Json(json!({"status":"needs_sign_in"})));
+    }
+    let b = s.browser.as_ref().ok_or_else(fail)?;
+    match cmd {
+        Action::Read => {
+            let (page, ready) = b.read(&origin, &selector).await?;
+            s.record.last_checked = Some(now());
+            if ready {
+                s.record.last_synced = s.record.last_checked;
+            }
+            s.record.error = false;
+            st.save(&s).await?;
+            return Ok(Json(page));
+        }
+        Action::Navigate { url } => {
+            let target = website(&url).map_err(bad)?;
+            if target.origin().ascii_serialization() != origin {
+                return Err(bad("navigation must stay on the profile's origin"));
+            }
+            b.navigate(target.as_str()).await
+        }
+        Action::Click { selector } => b.click(&selector).await,
+        Action::Fill { selector, text } => b.fill(&selector, &text, &origin).await,
+        Action::Pointer { x, y } if human => b.pointer(x, y).await,
+        Action::Text { text } if human => b.text(&text).await,
+        Action::Key { key } if human => b.key(&key).await,
+        Action::Scroll { x, y } if human => b.scroll(x, y).await,
+        _ => return Err(bad("operator takeover required for interactive input")),
+    }?;
+    if !human {
+        let page = b.page(&selector).await?;
+        ensure_page(&st, &mut s, &page).await?;
+    }
+    Ok(Json(json!({"ok":true})))
+}
+pub async fn thumbnail(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    frame(&st, &h, &id, true).await
+}
+pub async fn watch(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    frame(&st, &h, &id, false).await
+}
+async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Response> {
+    let p = st.access.auth(h)?;
+    let mut s = st.get(h, id).await?;
+    s.expire();
+    let human = s.lease.as_ref().is_some_and(|l| l.human);
+    let controller =
+        human && !small && p.operator && s.lease(&p.name, lease_header(h).unwrap_or("")).is_ok();
+    if (s.record.needs_sign_in || human) && !controller {
+        return Err(private());
+    }
+    if small
+        && let Some((at, bytes)) = &s.thumb
+        && (at.elapsed() < Duration::from_secs(1) || s.browser.is_none())
+    {
+        return Ok(image(
+            bytes.clone(),
+            now().saturating_sub(at.elapsed().as_secs()),
+        ));
+    }
+    let Some(b) = s.browser.as_ref() else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    if !controller {
+        let page = b.page(&s.profile.ready_selector).await?;
+        ensure_page(st, &mut s, &page).await?;
+    }
+    let b = s.browser.as_ref().ok_or_else(fail)?;
+    let bytes = Bytes::from(b.screenshot(small).await?);
+    if !controller {
+        let page = b.page(&s.profile.ready_selector).await?;
+        ensure_page(st, &mut s, &page).await?;
+    }
+    if small {
+        s.thumb = Some((Instant::now(), bytes.clone()));
+    }
+    Ok(image(bytes, now()))
+}
+
+fn image(bytes: Bytes, captured: u64) -> Response {
+    let mut response = ([(header::CONTENT_TYPE, "image/png")], bytes).into_response();
+    response
+        .headers_mut()
+        .insert("x-frame-captured-at", captured.into());
+    response
+}

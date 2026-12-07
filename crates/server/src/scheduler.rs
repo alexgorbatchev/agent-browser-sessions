@@ -1,0 +1,100 @@
+use crate::{
+    session::{Session, now},
+    store::Shared,
+};
+use std::time::Duration;
+
+pub async fn run(st: Shared) {
+    let hook = std::env::var("SESSIONS_NOTIFICATION_WEBHOOK")
+        .ok()
+        .filter(|v| !v.is_empty());
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let handles: Vec<_> = st.sessions.read().await.values().cloned().collect();
+        for handle in handles {
+            let Ok(mut s) = handle.try_lock_owned() else {
+                continue;
+            };
+            s.expire();
+            if let (Some(endpoint), Some(event)) = (&hook, s.record.notification.clone())
+                && s.record.notify_after <= now()
+                && s.lease.is_none()
+            {
+                let endpoint = endpoint.clone();
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let profile = s.profile.id.clone();
+                    let delivered=tokio::task::spawn_blocking(move || {
+                        let agent:ureq::Agent=ureq::Agent::config_builder().max_redirects(0)
+                            .timeout_global(Some(Duration::from_secs(5))).build().into();
+                        agent.post(endpoint).header("Idempotency-Key",&event)
+                            .send_json(serde_json::json!({"event":"needs_sign_in","event_id":event,"session_id":profile}))
+                            .is_ok_and(|r|r.status().is_success())
+                    }).await.unwrap_or(false);
+                    if delivered {
+                        s.record.notification = None;
+                    } else {
+                        s.record.notify_after = now() + 300;
+                    }
+                    if st.save(&s).await.is_err() {
+                        eprintln!("could not persist notification state");
+                    }
+                });
+            } else if s.due(now()) {
+                let st = st.clone();
+                tokio::spawn(async move {
+                    s.record.last_checked = Some(now());
+                    match check(&st, &mut s).await {
+                        Ok(ready) => {
+                            s.record.error = false;
+                            if !ready {
+                                s.record.challenge();
+                            }
+                            if ready {
+                                s.record.last_synced = s.record.last_checked
+                            }
+                        }
+                        Err(_) => {
+                            s.record.error = true;
+                        }
+                    }
+                    s.thumb = None;
+                    if st.save(&s).await.is_err() {
+                        eprintln!("could not persist scheduled check");
+                    }
+                });
+            } else if s.lease.is_none()
+                && s.last_used.elapsed() > Duration::from_secs(600)
+                && let Some(b) = s.browser.take()
+            {
+                tokio::spawn(async move {
+                    b.close().await;
+                    drop(s)
+                });
+            }
+        }
+    }
+}
+async fn check(st: &Shared, s: &mut Session) -> anyhow::Result<bool> {
+    let url = s.profile.url.clone();
+    let selector = s.profile.ready_selector.clone();
+    let existing = s.browser.is_some();
+    let b = s.open(&st.dir, st.proxy).await?;
+    if existing {
+        b.navigate(&url).await?
+    }
+    let p = b.page(&selector).await?;
+    anyhow::ensure!(
+        !p.url.starts_with("chrome-error:") && p.url != "about:blank",
+        "unreachable site"
+    );
+    if !s.protected_page(&p) {
+        return Ok(false);
+    }
+    // A changed selector or a slowly rendered page alone does not establish
+    // logout. Keep the failure retryable until the browser sees a challenge.
+    anyhow::ensure!(p.ready, "expected authenticated content is missing");
+    Ok(true)
+}
