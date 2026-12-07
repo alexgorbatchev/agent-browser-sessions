@@ -1,0 +1,11 @@
+/target/
+**/target/
+/.tmp/
+/.cache/
+/.state/
+/.env
+/data/
+/agents.json
+/dist/
+*.sqlite-wal
+*.sqlite-shm

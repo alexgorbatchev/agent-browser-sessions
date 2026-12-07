@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+crates/*/target
+!web/
+!web/**
+!skills/
+!skills/**
