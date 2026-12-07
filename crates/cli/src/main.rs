@@ -323,7 +323,9 @@ mod tests {
     #[test]
     fn bundled_skill_documents_commands_and_options() {
         let skill = include_str!("../../../skills/agent-browser-sessions/SKILL.md");
-        assert!(skill.starts_with("---\nname: agent-browser-sessions\n"));
+        let mut frontmatter = skill.lines();
+        assert_eq!(frontmatter.next(), Some("---"));
+        assert_eq!(frontmatter.next(), Some("name: agent-browser-sessions"));
         let cli = Cli::command();
         for command in cli.get_subcommands() {
             assert!(skill.contains(command.get_name()), "{}", command.get_name());
