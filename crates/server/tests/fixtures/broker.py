@@ -103,9 +103,12 @@ def run(tmp):
     grants = tmp / "grants.json"
     grants.write_text(json.dumps([
         {"name": "reporter", "token": READER, "sessions": ["orders"]},
-        {"name": "editor", "token": EDITOR, "sessions": ["orders"], "allow_input": True},
         {"name": "provisioner", "token": PROVISIONER, "sessions": [], "allow_provision": True},
     ]))
+    extra_grants = json.dumps([
+        {"name": "editor", "token": EDITOR, "sessions": ["orders", "healthy"],
+         "allow_input": True, "allow_provision": True, "manage_existing": True},
+    ])
     hook = HTTPServer(("127.0.0.1", 0), Notice)
     hook.events = []
     threading.Thread(target=hook.serve_forever, daemon=True).start()
@@ -114,6 +117,7 @@ def run(tmp):
            "SESSIONS_SIGN_IN_BASE": ORIGIN, "SESSIONS_GATEWAY_KEY": GATEWAY_KEY,
            "SESSIONS_GATEWAY_USER": "owner", "SESSIONS_WEB_DIR": str(Path(__file__).resolve().parents[4] / "web"),
            "SESSIONS_DATA_DIR": str(tmp / "data"), "SESSIONS_AGENTS_FILE": str(grants),
+           "SESSIONS_AGENTS_JSON": extra_grants,
            "SESSIONS_ADMIN_TOKEN": ADMIN, "SESSIONS_NOTIFICATION_WEBHOOK": f"http://127.0.0.1:{hook.server_port}/notify"}
 
     def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None, extra=None):
@@ -273,6 +277,11 @@ def run(tmp):
         assert scheduled["last_synced"] and scheduled["ready_selector"] == ".account-only"
         request(setup_path + "/release", {}, PROVISIONER, setup_lease)
         assert request("/api/provision", NEW_PROFILE, PROVISIONER)["refresh_seconds"] == 900
+        request("/api/sessions/healthy/schedule/disable", {}, token=READER, status=404)
+        request(setup_path + "/schedule/disable", {}, token=EDITOR, status=404)
+        healthy_schedule = "/api/sessions/healthy/schedule/disable"
+        assert request(healthy_schedule, {}, token=EDITOR)["refresh_seconds"] == 0
+        assert request(healthy_schedule, {}, token=EDITOR)["ready_selector"] == "main"
         assert session("")["status"] == "needs_sign_in"
         session("/thumbnail")
         session("/watch")

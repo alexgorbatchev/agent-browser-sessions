@@ -1,6 +1,7 @@
 use std::env;
 use std::error::Error;
 use std::io::{self, IsTerminal, Read, Write};
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -83,8 +84,15 @@ enum Operation {
     Challenge { id: String },
     /// Print installation instructions for the companion skill.
     Skill,
-    /// Serve browser session tools over MCP stdio with a scoped agent token.
-    Mcp,
+    /// Serve browser session tools with a scoped agent token.
+    Mcp {
+        /// Listen for authenticated Streamable HTTP instead of using stdio.
+        #[arg(long)]
+        listen: Option<SocketAddr>,
+        /// Additional Host header allowed for private HTTP transport.
+        #[arg(long, requires = "listen")]
+        host: Vec<String>,
+    },
 }
 
 fn base_url() -> Result<Url> {
@@ -265,8 +273,8 @@ impl Operation {
 }
 
 fn run(cli: Cli, agent: bool) -> Result<()> {
-    if matches!(cli.command, Operation::Mcp) {
-        return mcp::run(Service::connect(base_url()?)?);
+    if let Operation::Mcp { listen, host } = cli.command {
+        return mcp::run(Service::connect(base_url()?)?, listen, host);
     }
     let mut out = io::stdout().lock();
     match cli.command {

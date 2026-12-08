@@ -17,8 +17,9 @@ FROM rust:1.100-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY skills/ skills/
 COPY web/ web/
-RUN cargo build --locked --release -p agent-browser-sessions-server
+RUN cargo build --locked --release --workspace
 
 FROM debian:trixie-slim AS browser
 RUN apt-get update \
@@ -31,6 +32,7 @@ RUN apt-get update \
 FROM browser AS runtime
 LABEL org.opencontainers.image.documentation="https://github.com/alexgorbatchev/agent-browser-sessions#third-party-notices"
 COPY --from=build /src/target/release/agent-browser-sessions-server /usr/local/bin/
+COPY --from=build /src/target/release/agent-browser-sessions /usr/local/bin/
 COPY --from=selkies /usr/local/bin/selkies /usr/local/bin/
 COPY distribution/chromium-policies.json /etc/chromium/policies/managed/sessions.json
 COPY web/ /opt/sessions/web/

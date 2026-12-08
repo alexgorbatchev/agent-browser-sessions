@@ -301,6 +301,119 @@ fn mcp_refuses_an_operator_token() {
 }
 
 #[test]
+fn http_mcp_authenticates_each_request_and_rejects_foreign_hosts_and_origins() {
+    let (base, worker) = mock_service([
+        ("/api/whoami", None, false, 200, json!({"role":"agent"})),
+        ("/api/sessions", None, false, 200, json!([{"id":"orders"}])),
+    ]);
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Child(
+        scoped_cli(&base)
+            .args(["mcp", "--listen", "127.0.0.1:0", "--host", "sessions-mcp"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    let mut log = BufReader::new(child.0.stderr.take().unwrap());
+    log.read_line(&mut line).unwrap();
+    let address = line
+        .trim()
+        .strip_prefix("Sessions MCP listening on ")
+        .unwrap();
+    let endpoint = format!("http://{address}/mcp");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+        .into();
+    assert_eq!(
+        agent
+            .get(format!("http://{address}/health"))
+            .call()
+            .unwrap()
+            .status(),
+        204
+    );
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }});
+    let post = || {
+        agent
+            .post(&endpoint)
+            .header("Accept", "application/json, text/event-stream")
+    };
+    let authenticated = || post().header("Authorization", "Bearer scoped-test");
+    assert_eq!(post().send_json(&initialize).unwrap().status(), 401);
+    assert_eq!(
+        post()
+            .header("Authorization", "Bearer incorrect")
+            .send_json(&initialize)
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        authenticated()
+            .header("Host", "other.example")
+            .send_json(&initialize)
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        authenticated()
+            .header("Origin", "https://other.example")
+            .send_json(&initialize)
+            .unwrap()
+            .status(),
+        403
+    );
+    let mut ready = authenticated()
+        .header("Host", "sessions-mcp")
+        .send_json(&initialize)
+        .unwrap();
+    assert_eq!(ready.status(), 200);
+    let server: Value = ready.body_mut().read_json().unwrap();
+    assert_eq!(
+        server["result"]["serverInfo"]["name"],
+        "agent-browser-sessions"
+    );
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"list_sessions","arguments":{}
+    }});
+    assert_eq!(post().send_json(&list).unwrap().status(), 401);
+    let mut response = authenticated()
+        .header("MCP-Protocol-Version", "2025-06-18")
+        .send_json(&list)
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response: Value = response.body_mut().read_json().unwrap();
+    assert_eq!(
+        response["result"]["structuredContent"]["sessions"],
+        json!([{"id":"orders"}])
+    );
+    #[cfg(unix)]
+    {
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &child.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(child.0.wait().unwrap().success());
+    }
+    worker.join().unwrap();
+}
+
+#[test]
 fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
     let sign_in_url = "https://sessions.example.org/sign-in/orders";
     let site = "https://example.org/orders";
@@ -399,6 +512,62 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             200,
             json!({"ok":true}),
         ),
+        (
+            "/api/sessions/orders/schedule/disable",
+            Some(json!({})),
+            false,
+            200,
+            json!({"refresh_seconds":0}),
+        ),
+        (
+            "/api/sessions/orders/acquire",
+            Some(json!({})),
+            false,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/renew",
+            Some(json!({})),
+            true,
+            200,
+            json!({"expires_at":123}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"fill","selector":"#filter","text":"march"})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/release",
+            Some(json!({})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/acquire",
+            Some(json!({})),
+            false,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"challenge"})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders",
+            None,
+            false,
+            200,
+            json!({"id":"orders","status":"needs_sign_in","sign_in_url":sign_in_url}),
+        ),
     ]);
     let mut child = scoped_cli(&base)
         .arg("mcp")
@@ -469,6 +638,29 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
     );
     let schedule = call(8, "enable_login_checks", args);
     assert_eq!(schedule["structuredContent"]["refresh_seconds"], 900);
+    let session = json!({"id":"orders"});
+    let lease = json!({"id":"orders","lease_id":"test-lease"});
+    let paused = call(9, "disable_login_checks", session.clone());
+    assert_eq!(paused["structuredContent"]["refresh_seconds"], 0);
+    let acquired = call(10, "acquire_session", session.clone());
+    assert_eq!(acquired["structuredContent"]["lease_id"], "test-lease");
+    let renewed = call(11, "renew_session", lease.clone());
+    assert_eq!(renewed["structuredContent"]["expires_at"], 123);
+    let filled = call(
+        12,
+        "browser_action",
+        json!({
+            "id":"orders","lease_id":"test-lease",
+            "action":{"kind":"fill","selector":"#filter","text":"march"}
+        }),
+    );
+    assert_eq!(filled["structuredContent"]["ok"], true);
+    let released = call(13, "release_session", lease.clone());
+    assert_eq!(released["structuredContent"]["ok"], true);
+    let acquired = call(14, "acquire_session", session);
+    assert_eq!(acquired["structuredContent"]["lease_id"], "test-lease");
+    let handoff = call(15, "request_sign_in", lease);
+    assert_eq!(handoff["structuredContent"]["sign_in_url"], sign_in_url);
     drop(input);
     assert!(child.wait().unwrap().success());
     worker.join().unwrap();

@@ -66,6 +66,7 @@ unset BROWSER_SESSIONS_LEASE
 | `SESSIONS_GATEWAY_USER` | Server | Expected authenticated owner identity from the trusted proxy. Required with `SESSIONS_SIGN_IN_BASE`. |
 | `SESSIONS_GATEWAY_KEY` | Server and proxy | Distinct secret of at least 32 bytes for validating proxy headers. Required with `SESSIONS_SIGN_IN_BASE`. |
 | `SESSIONS_AGENTS_FILE` | Server | Path to the JSON array of standing grants. The server reads it at startup. |
+| `SESSIONS_AGENTS_JSON` | Server | Optional JSON array of additional standing grants, read at startup. Names and tokens must be unique across both sources. |
 | `SESSIONS_SELKIES` | Server | Optional path to the Selkies executable. Defaults to `selkies` on the runtime path. |
 | `SESSIONS_NOTIFICATION_WEBHOOK` | Server | Optional HTTP endpoint for sign-in notifications. It receives the event ID and profile ID. Deduplicate retries using the `Idempotency-Key` header. |
 | `BROWSER_SESSIONS_URL` | CLI | Service URL. Defaults to `http://127.0.0.1:8080`. |
@@ -100,6 +101,8 @@ Use `--refresh-seconds` and `--ready-selector` when creating a profile to enable
 
 For agents that set up profiles, set `allow_provision` on the agent grant. A provisioning grant can start or resume a private profile setup and use the profiles it creates. Choose a distinct name for each agent and keep that name stable when rotating its token. Removing the grant revokes access to its profiles.
 
+Set `manage_existing` alongside `allow_provision` to let the agent change scheduled checks on profiles explicitly listed in its grant. By default an agent can configure checks only on profiles it provisioned.
+
 Run `agent-browser-sessions provision ID --label NAME --url URL` with a stable ID and HTTPS starting page. Retrying the same ID and URL returns the existing profile. Give the operator the returned `sign_in_url`. After they finish, acquire a lease, navigate to a read-only account page on the same origin, and run `check-candidates ID`. Choose a selector that identifies a signed-in user and run `enable-checks ID URL SELECTOR`. The broker enables a check every 15 minutes once the selector is visible in the authenticated browser and absent in a clean one. Release the lease. Periodic checks pause while a session is controlled or awaiting sign-in. Website session expiry still applies.
 
 ## Human sign-in links
@@ -108,9 +111,9 @@ Configure an authenticating reverse proxy for `/sign-in/` on the HTTPS origin. A
 
 ## MCP clients
 
-Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. To set up new accounts, use an `allow_provision` grant with `allow_input` disabled and enable human sign-in links. The server describes the setup, account read, and check tools to the client.
+Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. The tools cover provisioning, status, expiring control leases, browser actions, private sign-in handoff and scheduled login checks. Click and fill require `allow_input`.
 
-Remote clients can connect through a [Streamable HTTP bridge](https://github.com/supercorp-ai/supergateway) or a compatible private tunnel. Run the bridge on a host that can reach the broker and configure its stdio command as `agent-browser-sessions mcp`. Give each trust boundary its own bridge and scoped grant. Authenticate access to the remote MCP endpoint and use HTTPS outside loopback. The human sign-in origin can stay private as long as the operator can reach it.
+For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` and connect to `http://127.0.0.1:8081/mcp` with the same scoped bearer token. On a private container network, bind to the container interface with `--listen 0.0.0.0:8081` and add `--host NAME` for the private DNS name clients use. The server image includes the CLI and can run this command in a separate container. Use one bridge and scoped grant per trust boundary. Keep it on the private network or behind an HTTPS proxy. The operator opens sign-in links on the separate dashboard origin.
 
 # Third-party notices
 

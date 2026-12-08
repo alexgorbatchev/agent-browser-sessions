@@ -97,14 +97,8 @@ pub async fn setup_check(
 ) -> Result<Json<View>> {
     const DEFAULT_CHECK_INTERVAL: u64 = 15 * 60;
     let p = st.access.auth(&h)?;
-    p.require_provision()?;
     let mut session = st.get(&h, &id).await?;
-    if !p.operator && session.record.provisioned_by.as_deref() != Some(&p.name) {
-        return Err(Error(
-            StatusCode::FORBIDDEN,
-            "profile ownership required to configure checks",
-        ));
-    }
+    p.require_management(session.record.provisioned_by.as_deref())?;
     let lease_id = lease_header(&h)?;
     if session.lease(&p.name, lease_id)?.human || session.record.needs_sign_in {
         return Err(private());
@@ -169,6 +163,27 @@ pub async fn setup_check(
         return Err(error);
     }
     session.thumb = None;
+    Ok(Json(session.view()))
+}
+
+pub async fn disable_check(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<View>> {
+    let p = st.access.auth(&h)?;
+    let mut session = st.get(&h, &id).await?;
+    p.require_management(session.record.provisioned_by.as_deref())?;
+    session.expire();
+    if session.lease.is_some() {
+        return Err(busy());
+    }
+    let previous = session.profile.refresh_seconds;
+    session.profile.refresh_seconds = 0;
+    if let Err(error) = st.save(&session).await {
+        session.profile.refresh_seconds = previous;
+        return Err(error);
+    }
     Ok(Json(session.view()))
 }
 pub async fn get_profile(

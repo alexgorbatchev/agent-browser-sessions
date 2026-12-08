@@ -52,6 +52,7 @@ pub struct Principal {
     pub operator: bool,
     pub allow_input: bool,
     pub allow_provision: bool,
+    manage_existing: bool,
     sessions: HashSet<String>,
     hash: [u8; 32],
 }
@@ -63,6 +64,8 @@ pub struct Grant {
     pub allow_input: bool,
     #[serde(default)]
     pub allow_provision: bool,
+    #[serde(default)]
+    pub manage_existing: bool,
     pub sessions: HashSet<String>,
 }
 pub struct Access(Vec<Principal>);
@@ -77,6 +80,7 @@ impl Access {
                 token,
                 allow_input: true,
                 allow_provision: true,
+                manage_existing: true,
                 sessions: HashSet::new(),
             },
             true,
@@ -96,6 +100,7 @@ impl Access {
                 operator,
                 allow_input: g.allow_input,
                 allow_provision: g.allow_provision,
+                manage_existing: g.manage_existing,
                 sessions: g.sessions,
                 hash,
             });
@@ -117,6 +122,17 @@ impl Access {
     }
 }
 impl Principal {
+    pub fn require_management(&self, provisioned_by: Option<&str>) -> Result<()> {
+        self.require_provision()?;
+        if self.operator || self.manage_existing || provisioned_by == Some(self.name.as_str()) {
+            return Ok(());
+        }
+        Err(Error(
+            StatusCode::FORBIDDEN,
+            "profile management permission required",
+        ))
+    }
+
     pub fn allowed(&self, id: &str, provisioned_by: Option<&str>) -> bool {
         self.operator
             || self.sessions.contains(id)

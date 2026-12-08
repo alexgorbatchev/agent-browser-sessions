@@ -4,7 +4,7 @@ description: Use when operating Agent Browser Sessions to manage persistent brow
 author: alexgorbatchev
 metadata:
   created_on: "2026-12-07 14:07"
-  last_modified: "2026-12-07 17:09"
+  last_modified: "2026-12-08 11:02"
   status: current
 ---
 
@@ -17,7 +17,9 @@ Set `BROWSER_SESSIONS_URL` to the service's HTTP(S) base URL (default `http://12
 
 For account setup with a provisioning grant, run `provision ID --label NAME --url URL`. Reuse the ID on retry. When the profile needs sign-in, share its `sign_in_url` and wait for the person to finish in the private browser. Acquire a lease, navigate to a read-only account page on that origin, then use `check-candidates ID` to identify a signed-in control. Run `enable-checks ID URL SELECTOR`. If verification fails, try another relevant candidate. Report success only after the response confirms a 15-minute check interval. If the link is unavailable or no candidate verifies, report that to the user. Release the lease.
 
-MCP clients launch `agent-browser-sessions mcp` with a scoped agent credential and use its advertised tools.
+MCP clients launch `agent-browser-sessions mcp` with a scoped agent credential, or connect to the deployment's authenticated Streamable HTTP endpoint. Use `read_account_page` for a one-shot read. For work across calls, use `acquire_session`, `browser_action`, `renew_session`, and `release_session`. If authentication is needed during a lease, `request_sign_in` ends the lease and returns the private handoff link. Enable verified scheduled checks with `enable_login_checks` and pause them with `disable_login_checks` when authorized to manage the profile.
+
+Deploy the HTTP bridge with `mcp --listen IP:PORT` and repeat `--host DNS` for each accepted private DNS name.
 
 With operator authorization, register a profile with `create ID --label NAME --url URL`. The ID accepts 1–64 lowercase ASCII letters, digits and hyphens. Set `--refresh-seconds SECONDS` (at least 30) and `--ready-selector CSS_SELECTOR` together to enable scheduled login checks. Choose a read-only account page and a selector that identifies a signed-in user. Omitting the interval disables scheduled checks. Each agent run acquires a fresh control lease for the existing profile.
 

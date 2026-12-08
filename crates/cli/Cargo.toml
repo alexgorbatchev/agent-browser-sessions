@@ -1,17 +1,20 @@
 [package]
 name = "agent-browser-sessions"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "Operate browser sessions through the Agent Browser Sessions service"
 
 [dependencies]
+axum = "0.8"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 comfy-table = { version = "8", default-features = false }
 open = "5"
-rmcp = { version = "3.12.1", default-features = false, features = ["macros", "server", "transport-io"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["macros", "server", "transport-io", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 terminal_size = "0.4"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "signal"] }
 ureq = { version = "3.5", features = ["json"] }
 url = "2.5"

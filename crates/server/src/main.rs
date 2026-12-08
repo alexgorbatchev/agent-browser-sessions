@@ -33,6 +33,7 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         .route("/api/provision", post(provision))
         .route("/api/sessions/{id}", get(get_profile))
         .route("/api/sessions/{id}/schedule", post(setup_check))
+        .route("/api/sessions/{id}/schedule/disable", post(disable_check))
         .route("/api/sessions/{id}/acquire", post(acquire))
         .route("/api/sessions/{id}/takeover", post(takeover))
         .route("/api/sessions/{id}/renew", post(renew))
@@ -99,7 +100,7 @@ async fn shutdown() {
 async fn main() -> Result<()> {
     let token = env::var("SESSIONS_ADMIN_TOKEN").context("SESSIONS_ADMIN_TOKEN is required")?;
     let gateway = gateway::Gateway::load(&token)?;
-    let grants: Vec<Grant> = match env::var_os("SESSIONS_AGENTS_FILE") {
+    let mut grants: Vec<Grant> = match env::var_os("SESSIONS_AGENTS_FILE") {
         Some(path) => serde_json::from_slice(
             &tokio::fs::read(path)
                 .await
@@ -107,6 +108,13 @@ async fn main() -> Result<()> {
         )?,
         None => vec![],
     };
+    match env::var("SESSIONS_AGENTS_JSON") {
+        Ok(json) => grants.extend(serde_json::from_str::<Vec<Grant>>(&json).map_err(|_| {
+            anyhow::anyhow!("SESSIONS_AGENTS_JSON must contain a JSON array of grants")
+        })?),
+        Err(env::VarError::NotPresent) => {}
+        Err(err) => return Err(err).context("could not read SESSIONS_AGENTS_JSON"),
+    }
     let access = Access::new(token, grants)?;
     let proxy = egress::start().await?;
     let st = Store::load(
