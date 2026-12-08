@@ -1,6 +1,7 @@
 mod access;
 mod browser;
 mod desktop;
+mod devtools;
 mod egress;
 mod gateway;
 mod handlers;

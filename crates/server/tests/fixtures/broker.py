@@ -94,9 +94,9 @@ def running(env):
 
 
 def run(tmp):
-    driver = tmp / "driver"
-    shutil.copyfile(Path(__file__).with_name("driver.py"), driver)
-    driver.chmod(0o700)
+    chromium = tmp / "chromium"
+    shutil.copyfile(Path(__file__).with_name("chromium.py"), chromium)
+    chromium.chmod(0o700)
     viewer = tmp / "selkies"
     shutil.copyfile(Path(__file__).with_name("selkies.py"), viewer)
     viewer.chmod(0o700)
@@ -112,7 +112,7 @@ def run(tmp):
     hook = HTTPServer(("127.0.0.1", 0), Notice)
     hook.events = []
     threading.Thread(target=hook.serve_forever, daemon=True).start()
-    env = {**os.environ, "SESSIONS_BIND": free_address(), "SESSIONS_CHROMEDRIVER": str(driver),
+    env = {**os.environ, "SESSIONS_BIND": free_address(), "SESSIONS_CHROMIUM": str(chromium),
            "SESSIONS_SELKIES": str(viewer),
            "SESSIONS_SIGN_IN_BASE": ORIGIN, "SESSIONS_GATEWAY_KEY": GATEWAY_KEY,
            "SESSIONS_GATEWAY_USER": "owner", "SESSIONS_WEB_DIR": str(Path(__file__).resolve().parents[4] / "web"),

@@ -36,7 +36,7 @@ RUN cargo build --locked --release --workspace
 
 FROM debian:trixie-slim AS browser
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends chromium chromium-driver chromium-sandbox ca-certificates curl fonts-liberation fonts-noto-core fonts-noto-cjk tigervnc-scraping-server tini xauth xvfb \
+    && apt-get install -y --no-install-recommends chromium chromium-sandbox ca-certificates curl fonts-liberation fonts-noto-core fonts-noto-cjk tigervnc-scraping-server tini xauth xvfb \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 sessions \
     && install -d -m 1777 /tmp/.X11-unix \

@@ -8,6 +8,6 @@ fn scoped_browser_session_lifecycle() {
             env!("CARGO_BIN_EXE_agent-browser-sessions-server"),
         ])
         .status()
-        .expect("Python 3 is required for the WebDriver integration fixture");
+        .expect("Python 3 is required for the browser integration fixture");
     assert!(status.success());
 }

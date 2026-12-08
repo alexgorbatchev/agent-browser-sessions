@@ -4,5 +4,8 @@
   "BrowserAddPersonEnabled": false,
   "BrowserGuestModeEnabled": false,
   "IncognitoModeAvailability": 1,
-  "PrintingEnabled": false
+  "PrintingEnabled": false,
+  "PasswordManagerEnabled": false,
+  "DefaultNotificationsSetting": 2,
+  "DownloadRestrictions": 3
 }

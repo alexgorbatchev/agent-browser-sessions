@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""A deterministic CDP pipe peer for the broker HTTP integration tests."""
+import base64
+import json
+import os
+import sys
+
+FRAME = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode()
+assert "--remote-debugging-pipe" in sys.argv and "--no-sandbox" not in sys.argv
+assert "--enable-automation" not in sys.argv
+assert any(arg.startswith("--proxy-server=http://127.0.0.1:") for arg in sys.argv)
+guest = any(arg.startswith("--user-data-dir=") and "/sessions-check-" in arg for arg in sys.argv)
+url = "about:blank"
+loader = 0
+
+
+def script(expression):
+    body, args = expression.rsplit("}).apply(null, ", 1)
+    args = json.loads(args[:-1])
+    if "const challenge" in body:
+        ready = args[0] != ".missing" and "/signed-out" not in url
+        if args[0] == ".account-only":
+            ready = not guest and url.endswith("/account")
+        challenge = "/signed-out" in url
+        if "document.body?.innerText" in body:
+            return {"page": {"text": "Orders", "url": url, "title": "Account"}, "ready": ready}
+        if "const controls" in body:
+            if challenge or not url.startswith(args[1] + "/"):
+                return None
+            return {"url": url, "candidates": [{"selector": ".account-only", "label": "Account"}]}
+        return {"url": "chrome-error://chromewebdata" if "/unreachable" in url else url,
+                "ready": ready, "challenge": challenge}
+    if "scale:Math.min" in body:
+        return {"x": 0, "y": 0, "width": 1280, "height": 800, "scale": 0.25}
+    if "window.scrollBy" in body:
+        return None
+    if "HTMLInputElement" in body:
+        return args[0] == "#memo"
+    if "scrollIntoView" in body:
+        return {"x": 24, "y": 24} if args == ["a", "https://example.org"] else None
+    raise AssertionError(body)
+
+
+def send(message):
+    output.write(json.dumps(message).encode() + b"\0")
+
+
+def handle(request):
+    global url, loader
+    method, params = request["method"], request["params"]
+    if method == "Target.getTargets":
+        return {"targetInfos": [{"targetId": "tab", "type": "page"}]}
+    if method == "Target.attachToTarget":
+        assert params == {"targetId": "tab", "flatten": True}
+        return {"sessionId": "attached"}
+    assert request["sessionId"] == "attached"
+    if method == "Page.navigate":
+        url = params["url"]
+        loader += 1
+        send({"sessionId": "attached", "method": "Page.lifecycleEvent",
+              "params": {"name": "DOMContentLoaded", "loaderId": str(loader)}})
+        return {"loaderId": str(loader)}
+    if method == "Runtime.evaluate":
+        return {"result": {"value": script(params["expression"])}}
+    if method == "Page.captureScreenshot":
+        return {"data": FRAME}
+    if method in ("Page.enable", "Page.setLifecycleEventsEnabled", "Input.dispatchMouseEvent",
+                  "Input.dispatchKeyEvent", "Input.insertText"):
+        return {}
+    raise AssertionError(method)
+
+
+with os.fdopen(3, "rb") as source, os.fdopen(4, "wb", buffering=0) as output:
+    frame = b""
+    while chunk := source.read1(4096):
+        messages = (frame + chunk).split(b"\0")
+        frame = messages.pop()
+        for message in messages:
+            command = json.loads(message)
+            send({"id": command["id"], "result": handle(command)})

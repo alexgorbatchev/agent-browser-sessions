@@ -394,7 +394,7 @@ pub async fn action(
             }
             b.navigate(target.as_str()).await
         }
-        Action::Click { selector } => b.click(&selector).await,
+        Action::Click { selector } => b.click(&selector, &origin).await,
         Action::Fill { selector, text } => b.fill(&selector, &text, &origin).await,
         Action::Pointer { x, y } if human => b.pointer(x, y).await,
         Action::Text { text } if human => b.text(&text).await,
