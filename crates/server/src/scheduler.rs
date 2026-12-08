@@ -84,7 +84,7 @@ pub async fn run(st: Shared) {
                     }
                 });
             } else if s.lease.is_none()
-                && s.watch_tickets.is_empty()
+                && !s.has_watchers()
                 && s.last_used.elapsed() > Duration::from_secs(600)
                 && let Some(b) = s.browser.take()
             {

@@ -153,9 +153,29 @@ function displayFrame(container, snapshot, alt) {
   frames.set(container, {img, url, captured: snapshot.captured});
 }
 
+const narrowViewer = matchMedia("(max-width: 42rem)");
+let fitDesktop = false;
+let panDesktop = false;
+
+function sizeDesktop() {
+  const stage = $("stage");
+  const narrow = narrowViewer.matches && !$("desktop").hidden;
+  const native = narrow && !fitDesktop;
+  const pan = native && panDesktop;
+  $("fit").hidden = !narrow;
+  $("pan").hidden = !native;
+  $("fit").setAttribute("aria-pressed", String(fitDesktop));
+  $("pan").setAttribute("aria-pressed", String(pan));
+  stage.classList.toggle("native", native);
+  stage.classList.toggle("panning", pan);
+  stage.tabIndex = pan ? 0 : -1;
+}
+
 function hideDesktop() {
   $("desktop").hidden = true;
   $("desktop").removeAttribute("src");
+  panDesktop = false;
+  sizeDesktop();
 }
 
 function loadDesktop(url, force = false) {
@@ -163,6 +183,7 @@ function loadDesktop(url, force = false) {
   if (!force && frame.getAttribute("src") === url && !frame.hidden) return;
   if (force) frame.removeAttribute("src");
   frame.hidden = false;
+  sizeDesktop();
   if (force) queueMicrotask(() => { if (!frame.hidden) frame.src = url; });
   else frame.src = url;
 }
@@ -194,6 +215,7 @@ function abandon() {
 function setStatusPanel(open) {
   $("status-panel").hidden = !open;
   $("status-toggle").setAttribute("aria-expanded", String(open));
+  $("detail").classList.toggle("show-status", open);
 }
 
 function signedOut({forget = true} = {}) {
@@ -225,13 +247,13 @@ function showControl(lease) {
   expiredControl = null;
   control = lease;
   saveTab();
-  loadDesktop("/desktop/" + encodeURIComponent(id) + "/");
   clearInterval(renewalTimer);
   renewalTimer = setInterval(async () => {
-    if (document.hidden) return;
+    if (document.hidden || $("control").disabled) return;
+    const stamp = revision;
     try { await request(base(id) + "/renew", {method: "POST", body: {}, lease: key}); }
     catch (error) {
-      if (control !== lease) return;
+      if (control !== lease || stamp !== revision) return;
       if ([403, 404, 409].includes(error.status)) {
         expiredControl = {id, reason: "Private control expired or ended. Take control again to continue."};
       }
@@ -336,6 +358,8 @@ function updateStatusPanel(session) {
   $("stat-signin").textContent = signInStateText(session);
   $("stat-checks").textContent = checkStateText(session);
   $("stat-last").textContent = lastCheckText(session);
+  $("stat-controller").textContent = session?.controller || "";
+  $("stat-controller-row").hidden = !session?.controller;
   const host = siteHost(session);
   $("stat-site").textContent = host;
   $("stat-site-row").hidden = !host;
@@ -398,12 +422,9 @@ function detail(session) {
   } else if (!streamingWatch) {
     void ensureWatch(session);
   }
-  const summaryParts = session ? [
-    signInStateText(session),
-    "Checks: " + checkStateText(session),
-    session.controller && !own ? "Controller: " + session.controller : "",
-  ].filter(Boolean) : [];
-  $("details").textContent = summaryParts.join(" · ");
+  $("details").textContent = session?.controller && !own
+    ? "Controller: " + session.controller : signInStateText(session);
+  $("details").title = $("details").textContent;
   $("control").hidden = role !== "operator" || !session || lockedOther;
   setControlButton(own ? "Release control" : expired ? "Resume control" : "Take control", own);
   $("control").title = !own && session?.status === "active"
@@ -480,8 +501,8 @@ function detail(session) {
 function renderSignIn(session, own, expired) {
   const pending = session?.status === "needs_sign_in";
   const host = siteHost(session);
-  $("details").textContent = [host, signInStateText(session), "Checks: " + checkStateText(session)]
-    .filter(Boolean).join(" · ");
+  $("details").textContent = host || "";
+  $("details").title = host || "";
   $("control").hidden = !own && !pending;
   setControlButton(own ? "Done signing in" : "Open sign-in", own);
   $("reconnect").hidden = !own;
@@ -545,12 +566,7 @@ function renderSignIn(session, own, expired) {
     title: verified ? "Sign-in verified"
       : pendingVerify ? "Control handed back · Verification pending"
       : "Control handed back · No validated check",
-    text: verified
-      ? "Control has been returned and the broker verified sign-in. You can close this tab."
-      : pendingVerify
-      ? "Control has been returned, and broker sign-in verification is still pending."
-      : "Control has been returned. The broker has no validated sign-in check configured for this profile yet.",
-    meta: ["Sign-in: " + signInStateText(session), "Checks: " + checkStateText(session), "Last check: " + lastCheckText(session)].join(" · "),
+    text: "The agent can resume. You can close this tab.",
   });
 }
 
@@ -558,9 +574,10 @@ async function ensureWatch(session, force = false) {
   const id = session.id;
   if (watchPending || document.hidden || control?.id === id || expiredControl?.id === id) return;
   const stamp = revision;
+  const ticketUrl = "/watch/" + encodeURIComponent(id) + "/ticket";
   watchPending = true;
   try {
-    const result = await request(base(id) + "/watch-desktop", {method: "POST", body: {}});
+    const result = await request(ticketUrl, {method: "POST", body: {}});
     if (stamp !== revision || selected() !== id || !role || control?.id === id) return;
     if (!result) {
       stopWatch();
@@ -569,14 +586,17 @@ async function ensureWatch(session, force = false) {
       return;
     }
     const url = result.url || ("/watch/" + encodeURIComponent(id) + "/");
-    watch = {id, url};
+    watch = {id, url, expiresAt: result.expires_at};
     loadDesktop(url, force);
     clearInterval(watchRenewalTimer);
     watchRenewalTimer = setInterval(async () => {
       if (document.hidden || !watch || watch.id !== id || control?.id === id) return;
       try {
-        const renewed = await request(base(id) + "/watch-desktop", {method: "POST", body: {}});
-        if (!renewed && watch?.id === id) {
+        const renewed = await request(ticketUrl, {method: "POST", body: {}});
+        if (watch?.id !== id) return;
+        if (renewed) {
+          watch.expiresAt = renewed.expires_at;
+        } else {
           stopWatch();
           detail(sessions.find(s => s.id === id));
         }
@@ -690,21 +710,37 @@ $("connect").addEventListener("submit", async event => {
 $("sign-out").onclick = disconnect;
 $("detail-sign-out").onclick = disconnect;
 $("status-toggle").onclick = () => setStatusPanel($("status-panel").hidden);
+narrowViewer.addEventListener("change", sizeDesktop);
+$("fit").onclick = () => {
+  fitDesktop = !fitDesktop;
+  panDesktop = false;
+  sizeDesktop();
+};
+$("pan").onclick = () => {
+  panDesktop = !panDesktop;
+  sizeDesktop();
+  if (panDesktop) $("stage").focus({preventScroll: true});
+};
 $("reconnect").onclick = async () => {
   const id = selected();
-  if (!id || $("reconnect").disabled) return;
+  if (!id || $("reconnect").disabled || $("control").disabled) return;
+  const stamp = revision;
+  const lease = control;
   $("reconnect").disabled = true;
   try {
     message("notice");
-    if (control?.id === id) {
-      await request(base(id) + "/renew", {method: "POST", body: {}, lease: control.key});
-      loadDesktop("/desktop/" + encodeURIComponent(id) + "/", true);
+    if (lease?.id === id) {
+      await request(base(id) + "/renew", {method: "POST", body: {}, lease: lease.key});
+      if (stamp === revision && control === lease) {
+        loadDesktop("/desktop/" + encodeURIComponent(id) + "/", true);
+      }
     } else {
       const session = sessions.find(s => s.id === id);
       if (session && canWatch(session)) await ensureWatch(session, true);
     }
   } catch (error) {
-    if (control?.id === id && [403, 404, 409].includes(error.status)) {
+    if (stamp !== revision || control !== lease) return;
+    if (lease?.id === id && [403, 404, 409].includes(error.status)) {
       expiredControl = {id, reason: "Private control expired or ended. Take control again to continue."};
       revokeUI();
       void update();
@@ -719,7 +755,9 @@ $("filter").oninput = () => {
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {
   startPolling();
-  if (!document.hidden) void update();
+  if (document.hidden) return;
+  if (watch && Date.now() >= watch.expiresAt * 1000) stopWatch();
+  void update();
 });
 // Unloading also happens on reload. Closed tabs stop renewing and expire server-side.
 window.addEventListener("pageshow", event => {
@@ -797,7 +835,13 @@ $("create-session").onsubmit = async event => {
 
 const saved = readTab();
 if (signInId) {
-  document.querySelector(".back").hidden = true;
+  const back = document.querySelector(".back");
+  back.href = "/";
+  back.onclick = async event => {
+    event.preventDefault();
+    await abandon().catch(() => {});
+    location.assign(back.href);
+  };
   void connect("", saved);
 }
 else if (saved.token) void connect(saved.token, saved);

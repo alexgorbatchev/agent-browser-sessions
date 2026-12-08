@@ -436,7 +436,9 @@ mod tests {
         let profile = tempfile::tempdir()?;
         let browser = Browser::launch_profile(profile.path(), "127.0.0.1:9".parse()?, true).await?;
         let result = async {
-            browser.navigate("data:text/html,<input autofocus aria-label=Memo><button onclick=\"document.title='Clicked'\">Apply</button>").await?;
+            browser.navigate("data:text/html,<input aria-label=Memo style='width:240px;height:120px'><button onclick=\"document.title='Clicked'\">Apply</button>").await?;
+            // A directly launched Chromium window can leave focus in the address bar.
+            browser.visual(crate::visual::VisualAction::Click { x: 90, y: 140 }).await?;
             browser.visual(crate::visual::VisualAction::Type { text: "hello".into() }).await?;
             let value = browser.script("return document.querySelector('input').value", json!([])).await?;
             assert_eq!(value, "hello");

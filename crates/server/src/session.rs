@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
+use tokio::sync::watch;
 use uuid::Uuid;
+
+pub const WATCH_TTL: Duration = Duration::from_secs(90);
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -153,10 +156,10 @@ impl Lease {
         }
     }
 }
-pub struct WatchTicket {
-    pub id: String,
-    pub operator: bool,
-    pub until: Instant,
+struct WatchTicket {
+    id: String,
+    operator: bool,
+    until: watch::Sender<Instant>,
 }
 
 #[derive(Serialize)]
@@ -181,7 +184,7 @@ pub struct Session {
     pub lease: Option<Lease>,
     pub browser: Option<Browser>,
     pub watch_desktop: Option<Desktop>,
-    pub watch_tickets: Vec<WatchTicket>,
+    watch_tickets: Vec<WatchTicket>,
     pub thumb: Option<(Instant, axum::body::Bytes)>,
     pub last_used: Instant,
 }
@@ -206,14 +209,14 @@ impl Session {
     }
     pub fn issue_watch_ticket(&mut self, operator: bool, existing: Option<&str>) -> String {
         self.prune_watch_tickets();
-        let until = Instant::now() + Duration::from_secs(90);
+        let until = Instant::now() + WATCH_TTL;
         if let Some(current) = existing
-            && let Some(ticket) = self.watch_tickets.iter_mut().find(|ticket| {
+            && let Some(ticket) = self.watch_tickets.iter().find(|ticket| {
                 ticket.operator == operator
                     && bool::from(ticket.id.as_bytes().ct_eq(current.as_bytes()))
             })
         {
-            ticket.until = until;
+            ticket.until.send_replace(until);
             return ticket.id.clone();
         }
         if self.watch_tickets.len() >= 16 {
@@ -223,23 +226,25 @@ impl Session {
         self.watch_tickets.push(WatchTicket {
             id: id.clone(),
             operator,
-            until,
+            until: watch::channel(until).0,
         });
         id
     }
-    pub fn authorize_watch_ticket(&mut self, key: &str) -> Option<bool> {
-        let until = Instant::now() + Duration::from_secs(90);
+    pub fn authorize_watch_ticket(&self, key: &str) -> Option<(bool, watch::Receiver<Instant>)> {
         let ticket = self
             .watch_tickets
-            .iter_mut()
+            .iter()
             .find(|ticket| bool::from(ticket.id.as_bytes().ct_eq(key.as_bytes())))?;
-        ticket.until = until;
-        Some(ticket.operator)
+        Some((ticket.operator, ticket.until.subscribe()))
+    }
+    pub fn has_watchers(&self) -> bool {
+        !self.watch_tickets.is_empty()
     }
     pub fn prune_watch_tickets(&mut self) {
         let now = Instant::now();
-        self.watch_tickets.retain(|ticket| ticket.until > now);
-        if self.watch_tickets.is_empty() {
+        self.watch_tickets
+            .retain(|ticket| *ticket.until.borrow() > now);
+        if !self.has_watchers() {
             self.watch_desktop = None;
         }
     }
@@ -455,16 +460,23 @@ mod tests {
         let op_ticket = s.issue_watch_ticket(true, None);
         assert_eq!(s.issue_watch_ticket(true, Some(&op_ticket)), op_ticket);
         let agent_ticket = s.issue_watch_ticket(false, None);
-        assert_eq!(s.authorize_watch_ticket(&op_ticket), Some(true));
-        assert_eq!(s.authorize_watch_ticket(&agent_ticket), Some(false));
-        assert_eq!(s.authorize_watch_ticket("unknown"), None);
+        let (operator, agent_validity) = s.authorize_watch_ticket(&agent_ticket).unwrap();
+        assert!(!operator);
+        assert!(s.authorize_watch_ticket(&op_ticket).unwrap().0);
+        assert!(s.authorize_watch_ticket("unknown").is_none());
+        assert_eq!(
+            s.issue_watch_ticket(false, Some(&agent_ticket)),
+            agent_ticket
+        );
+        assert!(agent_validity.has_changed().unwrap());
         for _ in 0..18 {
             s.issue_watch_ticket(false, None);
         }
         assert!(s.watch_tickets.len() <= 16);
         let op_ticket = s.issue_watch_ticket(true, None);
         s.stop_watchers(true).await;
-        assert_eq!(s.authorize_watch_ticket(&op_ticket), Some(true));
+        assert!(s.authorize_watch_ticket(&op_ticket).unwrap().0);
+        assert!(agent_validity.has_changed().is_err());
         assert_eq!(s.watch_tickets.len(), 1);
         s.stop_watchers(false).await;
         assert!(s.watch_tickets.is_empty());

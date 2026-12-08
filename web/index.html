@@ -59,19 +59,21 @@
           <p id="details" class="toolbar-meta"></p>
         </div>
         <div class="toolbar-actions">
-          <button id="status-toggle" type="button" class="tool btn-icon" aria-expanded="false" aria-controls="status-panel">
+          <button id="status-toggle" type="button" class="tool btn-icon compact" aria-label="Status" title="Status" aria-expanded="false" aria-controls="status-panel">
             <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7v4M8 4.8v.4"/></svg>
             <span>Status</span>
           </button>
-          <button id="reconnect" type="button" class="tool btn-icon" hidden>
+          <button id="reconnect" type="button" class="tool btn-icon compact" aria-label="Reconnect" title="Reconnect" hidden>
             <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.7h-2.7"/></svg>
             <span>Reconnect</span>
           </button>
+          <button id="fit" type="button" class="tool" title="Fit the entire desktop in the viewport" aria-pressed="false" aria-controls="stage" hidden>Fit</button>
+          <button id="pan" type="button" class="tool" title="Scroll the viewport across the full-size desktop" aria-pressed="false" aria-controls="stage" hidden>Pan</button>
           <button id="control" type="button" class="primary btn-icon" hidden>
             <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path id="control-ico" d="M3 2.5l4.2 10.5 1.8-4 4-1.8L3 2.5z"/></svg>
             <span id="control-label"></span>
           </button>
-          <button id="detail-sign-out" type="button" class="tool quiet btn-icon" hidden>
+          <button id="detail-sign-out" type="button" class="tool quiet btn-icon compact" aria-label="Disconnect" title="Disconnect" hidden>
             <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6"/></svg>
             <span>Disconnect</span>
           </button>
@@ -83,10 +85,11 @@
           <div><dt>Sign-in</dt><dd id="stat-signin">—</dd></div>
           <div><dt>Checks</dt><dd id="stat-checks">—</dd></div>
           <div><dt>Last check</dt><dd id="stat-last">—</dd></div>
+          <div id="stat-controller-row" hidden><dt>Controller</dt><dd id="stat-controller">—</dd></div>
           <div id="stat-site-row" hidden><dt>Site</dt><dd id="stat-site">—</dd></div>
         </dl>
       </section>
-      <div id="stage" class="stage">
+      <div id="stage" class="stage" aria-label="Remote browser viewport">
         <div id="stage-empty" class="stage-empty">
           <h2 id="stage-title" hidden></h2>
           <p id="stage-message" role="status">Loading preview…</p>

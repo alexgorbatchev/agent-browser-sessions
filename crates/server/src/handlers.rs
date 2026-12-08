@@ -3,7 +3,7 @@ use crate::{
     browser::Browser,
     desktop,
     egress::website,
-    session::{Lease, Profile, Receipt, Session, View, now},
+    session::{Lease, Profile, Receipt, Session, View, WATCH_TTL, now},
     store::{Shared, lease_header},
 };
 use axum::{
@@ -615,7 +615,7 @@ pub async fn watch_desktop(
     let ticket = s.issue_watch_ticket(p.operator, desktop::watch_credential(&h));
     Ok((
         [(header::SET_COOKIE, desktop::watch_cookie(&id, &ticket)?)],
-        Json(json!({"url": format!("/watch/{id}/"), "expires_at": now() + 90})),
+        Json(json!({"url": format!("/watch/{id}/"), "expires_at": now() + WATCH_TTL.as_secs()})),
     )
         .into_response())
 }

@@ -150,7 +150,7 @@ def run(tmp):
             data = resp.read()
             assert resp.status == status, (path, status, resp.status, data[:512])
             assert resp.headers["Cache-Control"] == "no-store"
-            if path.startswith("/desktop/") or path.startswith("/watch/"):
+            if path.startswith(("/desktop/", "/watch/")) and not path.endswith("/ticket"):
                 assert "Set-Cookie" not in resp.headers
             if capture_headers is not None:
                 capture_headers.update(resp.headers.items())
@@ -216,7 +216,7 @@ def run(tmp):
         request("/api/sessions/second", token=READER, status=404)
         session("/thumbnail", status=204)
         session("/watch", status=204)
-        session("/watch-desktop", {}, status=204)
+        request("/watch/orders/ticket", {}, status=204)
         request("/watch/orders/", status=404)
         request("/api/sessions/offline/acquire", {}, status=502)
         session("/takeover", {}, READER, status=403)
@@ -238,10 +238,14 @@ def run(tmp):
         assert session("/thumbnail", token=READER) == session("/thumbnail", token=READER)
         session("/watch", token=READER)
         watch_headers = {}
-        watch_info = session("/watch-desktop", {}, token=READER, capture_headers=watch_headers)
+        watch_info = request("/watch/orders/ticket", {}, token=READER, capture_headers=watch_headers)
         assert watch_info["url"] == "/watch/orders/"
         watch_ticket = cookie_ticket(watch_headers, "sessions_watch")
         assert request("/watch/orders/", watch_cookie=watch_ticket) == b"Watch viewer"
+        renewed_headers = {}
+        request("/watch/orders/ticket", {}, token=READER, watch_cookie=watch_ticket, capture_headers=renewed_headers)
+        assert cookie_ticket(renewed_headers, "sessions_watch") == watch_ticket
+        request("/watch/orders/ticket", {}, token=None, watch_cookie=watch_ticket, status=401)
         request("/watch/orders/api/tokens", watch_cookie=watch_ticket, status=404)
         request("/watch/healthy/", watch_cookie=watch_ticket, status=404)
         with watch_socket(env["SESSIONS_BIND"], watch_ticket):
@@ -254,14 +258,14 @@ def run(tmp):
         session("/action", {"action": "fill", "selector": "#memo", "text": "notes"}, EDITOR, lease)
         session("/action", {"action": "fill", "selector": "#file", "text": "notes"}, EDITOR, lease, status=502)
         watch_headers = {}
-        session("/watch-desktop", {}, token=READER, capture_headers=watch_headers)
+        request("/watch/orders/ticket", {}, token=READER, capture_headers=watch_headers)
         watch_ticket = cookie_ticket(watch_headers, "sessions_watch")
         with watch_socket(env["SESSIONS_BIND"], watch_ticket) as watch_ws:
             human = session("/takeover", {})["lease_id"]
             assert watch_ws.read(1) == b""
         request("/watch/orders/", watch_cookie=watch_ticket, status=404)
-        session("/watch-desktop", {}, token=READER, status=423)
-        session("/watch-desktop", {}, token=ADMIN, status=423)
+        request("/watch/orders/ticket", {}, token=READER, status=423)
+        request("/watch/orders/ticket", {}, token=ADMIN, status=423)
         renew_headers = {}
         assert session("/renew", {}, lease=human, capture_headers=renew_headers)["lease_id"] == human
         assert cookie_ticket(renew_headers, "sessions_desktop") == human
@@ -295,12 +299,12 @@ def run(tmp):
             session(path, token=READER, status=423)
             session(path, token=None, status=401)
         op_watch_headers = {}
-        session("/watch-desktop", {}, capture_headers=op_watch_headers)
+        request("/watch/orders/ticket", {}, capture_headers=op_watch_headers)
         op_watch_ticket = cookie_ticket(op_watch_headers, "sessions_watch")
         assert request("/watch/orders/", watch_cookie=op_watch_ticket) == b"Watch viewer"
         assert session("")["status"] == "needs_sign_in"
         assert session("")["control_mode"] == "none"
-        session("/watch-desktop", {}, token=READER, status=423)
+        request("/watch/orders/ticket", {}, token=READER, status=423)
         eventually(lambda: {e["session_id"] for e in hook.events} == {"orders", "needs-login"})
         assert len(hook.events) == 2
         assert request("/api/sessions/healthy")["last_synced"]

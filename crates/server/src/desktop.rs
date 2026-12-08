@@ -1,5 +1,6 @@
 use crate::{
     access::{Error, Result, fail},
+    session::WATCH_TTL,
     store::Shared,
 };
 use anyhow::{Context, ensure};
@@ -15,7 +16,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
 use tempfile::TempDir;
@@ -23,9 +24,9 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     process::{Child, Command},
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::JoinHandle,
-    time::{sleep, timeout},
+    time::{sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
 
@@ -33,8 +34,8 @@ const COOKIE: &str = "sessions_desktop";
 const WATCH_COOKIE: &str = "sessions_watch";
 const STARTUP: Duration = Duration::from_secs(5);
 
-/// Chromium keeps this display for its whole lifetime. Only a human lease can
-/// start a streaming server on it.
+/// Chromium keeps this display for its whole lifetime. The broker gates Selkies
+/// access with either a private control lease or a read-only watch ticket.
 pub struct Display {
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -198,7 +199,7 @@ impl Desktop {
             .env("SELKIES_COMMAND_ENABLED", "false")
             .env("SELKIES_FILE_TRANSFERS", "none")
             .env("SELKIES_PRINTING_ENABLED", "false")
-            .env("SELKIES_UI_LAYOUT", "default")
+            .env("SELKIES_UI_LAYOUT", "edge")
             .env("SELKIES_UI_SHOW_LOGO", "false")
             .env("SELKIES_UI_SHOW_CORE_BUTTONS", "false")
             .env("SELKIES_UI_SIDEBAR_SHOW_APPS", "false")
@@ -275,7 +276,8 @@ pub fn cookie(id: &str, lease: &str) -> Result<HeaderValue> {
 
 pub fn watch_cookie(id: &str, ticket: &str) -> Result<HeaderValue> {
     HeaderValue::from_str(&format!(
-        "{WATCH_COOKIE}={ticket}; Max-Age=90; Path=/watch/{id}/; HttpOnly; Secure; SameSite=Strict"
+        "{WATCH_COOKIE}={ticket}; Max-Age={}; Path=/watch/{id}/; HttpOnly; Secure; SameSite=Strict",
+        WATCH_TTL.as_secs()
     ))
     .map_err(|_| fail())
 }
@@ -363,7 +365,7 @@ pub async fn viewer(State(st): State<Shared>, request: Request) -> Result<Respon
             }
         }
     };
-    proxy_stream(request, stream, None, websocket, denied).await
+    proxy_stream(request, stream, None, None, websocket, denied).await
 }
 
 pub async fn watch_viewer(State(st): State<Shared>, request: Request) -> Result<Response> {
@@ -386,14 +388,14 @@ pub async fn watch_viewer(State(st): State<Shared>, request: Request) -> Result<
         .get(id)
         .map(|entry| entry.session.clone())
         .ok_or_else(denied)?;
-    let (stream, auth) = {
+    let (stream, auth, validity) = {
         let mut session = handle.lock().await;
         session.expire();
         session.prune_watch_tickets();
         if session.lease.as_ref().is_some_and(|l| l.human) {
             return Err(denied());
         }
-        let operator = session.authorize_watch_ticket(key).ok_or_else(denied)?;
+        let (operator, validity) = session.authorize_watch_ticket(key).ok_or_else(denied)?;
         if session.record.needs_sign_in && !operator {
             return Err(denied());
         }
@@ -404,14 +406,28 @@ pub async fn watch_viewer(State(st): State<Shared>, request: Request) -> Result<
         let desktop = session.watch_desktop.as_mut().ok_or_else(fail)?;
         let auth = desktop.auth.clone();
         match desktop.connect().await {
-            Ok(stream) => (stream, auth),
+            Ok(stream) => (stream, auth, validity),
             Err(error) => {
                 session.watch_desktop = None;
                 return Err(error.into());
             }
         }
     };
-    proxy_stream(request, stream, auth, websocket, denied).await
+    proxy_stream(request, stream, auth, Some(validity), websocket, denied).await
+}
+
+async fn watch_ended(mut validity: watch::Receiver<Instant>) {
+    loop {
+        let until = *validity.borrow_and_update();
+        tokio::select! {
+            _ = sleep_until(until.into()) => return,
+            changed = validity.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn is_websocket(request: &Request) -> bool {
@@ -425,6 +441,7 @@ async fn proxy_stream(
     mut request: Request,
     stream: UnixStream,
     auth: Option<HeaderValue>,
+    validity: Option<watch::Receiver<Instant>>,
     websocket: bool,
     denied: impl Fn() -> Error,
 ) -> Result<Response> {
@@ -491,11 +508,14 @@ async fn proxy_stream(
         let server = hyper::upgrade::on(&mut response);
         tokio::spawn(async move {
             if let Ok((client, server)) = tokio::try_join!(client, server) {
-                let _ = tokio::io::copy_bidirectional(
-                    &mut TokioIo::new(client),
-                    &mut TokioIo::new(server),
-                )
-                .await;
+                let mut client = TokioIo::new(client);
+                let mut server = TokioIo::new(server);
+                let copy = tokio::io::copy_bidirectional(&mut client, &mut server);
+                if let Some(validity) = validity {
+                    tokio::select! { biased; _ = watch_ended(validity) => {}, _ = copy => {} }
+                } else {
+                    let _ = copy.await;
+                }
             }
         });
     }

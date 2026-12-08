@@ -61,7 +61,7 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
       state.desktopLoads++;
       return route.fulfill({body: "<main>Remote browser</main>", contentType: "text/html"});
     }
-    if (path.startsWith("/watch/")) {
+    if (path.startsWith("/watch/") && request.method() === "GET") {
       assert.equal(request.headers().authorization, undefined);
       assert.ok(state.watchTicket);
       state.watchLoads++;
@@ -93,7 +93,9 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
       if (state.badList) return route.fulfill({status: 503, json: {error: "Try again later"}});
       return route.fulfill({json: sessions});
     }
-    const [, id, op] = path.match(/^\/api\/sessions\/([^/]+)(?:\/([\w-]+))?$/) ?? [];
+    const [, watchId] = path.match(/^\/watch\/([^/]+)\/ticket$/) ?? [];
+    const [, id, op] = watchId ? [null, watchId, "watch-ticket"] :
+      path.match(/^\/api\/sessions\/([^/]+)(?:\/([\w-]+))?$/) ?? [];
     const session = sessions.find(s => s.id === id);
     if (!session) return route.fulfill({status: 404, json: {}});
     if (!op) return route.fulfill({json: session});
@@ -105,7 +107,7 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
         contentType: "image/png", headers: {"X-Frame-Captured-At": String(Math.floor(Date.now() / 1000))}, body: frame,
       });
     }
-    if (op === "watch-desktop") {
+    if (op === "watch-ticket") {
       state.watchStarts.push(id);
       if (session.status === "private" || (session.status === "needs_sign_in" && role !== "operator"))
         return route.fulfill({status: 423, json: {error: "session requires private operator control"}});
@@ -127,7 +129,11 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
       return route.fulfill({json: {lease_id: state.lease, expires_at: 1, max_until: 3}});
     }
     if (!state.lease || request.headers()["x-session-lease"] !== state.lease) return route.fulfill({status: 409, json: {error: "invalid, expired or superseded lease"}});
-    if (op === "renew") state.renewals++;
+    if (op === "renew") {
+      state.renewals++;
+      if (state.renewResponse) await state.renewResponse;
+      if (!state.lease) return route.fulfill({status: 409, json: {error: "invalid, expired or superseded lease"}});
+    }
     if (op === "release" && state.blockedRelease) return route.fulfill({status: 423, json: {error: "Sign-in still required."}});
     if (op === "action") state.commands.push(request.postDataJSON());
     if (op === "release" || op === "abandon") {
@@ -143,6 +149,7 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
         session.sign_in_state = "needs_sign_in";
       }
       state.lease = null;
+      if (op === "release" && state.releaseResponse) await state.releaseResponse();
     }
     return route.fulfill({json: session});
   });
@@ -213,13 +220,24 @@ test("agent watches on mobile via read-only Selkies while operator controls and 
   await connect();
   const viewer = page.frameLocator("#desktop").getByText("Read-only live browser");
   await viewer.waitFor();
+  const box = await page.locator("#desktop").boundingBox();
+  assert.deepEqual([box.width, box.height, box.x], [1280, 800, 0]);
   await viewer.click();
   assert.equal(state.commands.length, 0);
   assert.equal(state.takeovers, 0);
   assert.equal(await page.getByRole("button", {name: "Take control"}).count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  const box = await page.locator("#desktop").boundingBox();
-  assert.ok(box.height >= 700, `expected full-viewport mobile viewer, got ${box.height}`);
+  await page.getByRole("button", {name: "Pan"}).click();
+  await page.keyboard.press("ArrowRight");
+  await t.waitFor(async () => assert.ok(await page.locator("#stage").evaluate(stage => stage.scrollLeft > 0)));
+  assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "none");
+  await page.getByRole("button", {name: "Pan"}).click();
+  await page.getByRole("button", {name: "Fit"}).click();
+  assert.equal((await page.locator("#desktop").boundingBox()).width, 390);
+  assert.equal(await page.getByRole("button", {name: "Pan"}).count(), 0);
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.getByRole("button", {name: "Fit"}).waitFor({state: "hidden"});
+  await page.setViewportSize({width: 390, height: 844});
   await page.getByRole("link", {name: "All sessions"}).click();
   await page.getByRole("heading", {name: "Active account"}).waitFor();
   assert.equal(await page.getByRole("button", {name: "New session"}).count(), 0);
@@ -388,7 +406,7 @@ test("private sign-in opens directly, survives reload, handles expired lease, an
   await done.waitFor();
   await desktop.getByText("Remote browser").waitFor();
   assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
-  assert.equal(await page.getByRole("link", {name: "All sessions"}).isVisible(), false);
+  assert.equal(await page.getByRole("link", {name: "All sessions"}).getAttribute("href"), "/");
   assert.equal(await page.locator("#detail-sign-out").isVisible(), false);
   await page.locator("#details").getByText("example.com", {exact: false}).waitFor();
   await page.reload();
@@ -408,8 +426,24 @@ test("private sign-in opens directly, survives reload, handles expired lease, an
   await done.waitFor();
   assert.equal(state.takeovers, 2);
 
-  // Done signing in with no validated check configured: must NOT claim verified!
+  // A delayed renewal can fail after the broker releases control, before handback returns.
+  const renew = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  state.renewResponse = renew.promise;
+  state.releaseResponse = () => {
+    released.resolve();
+    return release.promise;
+  };
+  const renewing = page.waitForRequest(request => request.url().endsWith("/renew"));
+  await page.getByRole("button", {name: "Reconnect"}).click();
+  await renewing;
   await done.click();
+  await released.promise;
+  const rejected = page.waitForResponse(response => response.url().endsWith("/renew"));
+  renew.resolve();
+  assert.equal((await rejected).status(), 409);
+  release.resolve();
   await page.getByRole("heading", {name: "Control handed back · No validated check"}).waitFor();
   assert.equal(state.lease, null);
   await page.reload();
