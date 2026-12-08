@@ -1,10 +1,10 @@
-`agent-browser-sessions` gives a scheduled job access to an account through a persistent headless browser. You sign in through a web dashboard and grant an agent access to a named profile. The agent can return for its next job using the same grant.
+`agent-browser-sessions` gives a scheduled job access to an account through a persistent Chromium desktop. You sign in through a web dashboard and grant an agent access to a named profile. The agent can return for its next job using the same grant.
 
 # What It Does
 
 - **Persistent sign-in.** Each session has its own Chromium profile on disk. An operator can take control to handle a website login or MFA prompt.
 - **One controller per browser.** An agent acquires a renewable lease for a job. Other authorized users can watch. Operator takeover immediately invalidates the agent's lease.
-- **Session overview.** Visible thumbnails update roughly once per second. Open a session to watch the full-size view or take private control in Selkies.
+- **Session overview.** Visible thumbnails update roughly once per second. Open a session to watch the full-size view or take private control in Selkies. On narrow screens, use Pan to move around the full-size desktop or Fit to see the entire display.
 - **Scheduled checks.** Each profile can revisit a page and look for an element visible after login. The dashboard records the result and flags sign-in challenges.
 
 # How It Works
@@ -32,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.4.tar.gz | tar xz
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.10.tar.gz | tar xz
 cd agent-browser-sessions-0.1.4
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.4`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.10`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 
