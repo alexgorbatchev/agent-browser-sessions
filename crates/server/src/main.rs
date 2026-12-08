@@ -2,6 +2,7 @@ mod access;
 mod browser;
 mod desktop;
 mod egress;
+mod gateway;
 mod handlers;
 mod scheduler;
 mod session;
@@ -13,19 +14,25 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderValue, header},
-    routing::{get, post},
+    middleware,
+    routing::{get, get_service, post},
 };
 use std::{env, path::PathBuf};
 use store::{Shared, Store};
-use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    set_header::SetResponseHeaderLayer,
+};
 
-fn routes(st: Shared, web: PathBuf) -> Router {
+fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router {
     use handlers::*;
-    Router::new()
+    let mut router = Router::new()
         .route("/health", get(|| async { "OK" }))
         .route("/api/whoami", get(who))
         .route("/api/sessions", get(list).post(create))
+        .route("/api/provision", post(provision))
         .route("/api/sessions/{id}", get(get_profile))
+        .route("/api/sessions/{id}/schedule", post(setup_check))
         .route("/api/sessions/{id}/acquire", post(acquire))
         .route("/api/sessions/{id}/takeover", post(takeover))
         .route("/api/sessions/{id}/renew", post(renew))
@@ -33,7 +40,27 @@ fn routes(st: Shared, web: PathBuf) -> Router {
         .route("/api/sessions/{id}/release", post(release))
         .route("/api/sessions/{id}/action", post(action))
         .route("/api/sessions/{id}/thumbnail", get(thumbnail))
-        .route("/api/sessions/{id}/watch", get(watch))
+        .route("/api/sessions/{id}/watch", get(watch));
+    if let Some(gateway) = gateway {
+        router = router.merge(
+            Router::new()
+                .route(
+                    "/sign-in/{id}",
+                    get_service(ServeFile::new(web.join("index.html"))),
+                )
+                .route("/sign-in/api/whoami", get(who))
+                .route("/sign-in/api/sessions/{id}", get(get_profile))
+                .route("/sign-in/api/sessions/{id}/takeover", post(takeover))
+                .route("/sign-in/api/sessions/{id}/renew", post(renew))
+                .route("/sign-in/api/sessions/{id}/release", post(release))
+                .route("/sign-in/api/sessions/{id}/abandon", post(abandon))
+                .layer(middleware::from_fn_with_state(
+                    gateway,
+                    gateway::authenticate,
+                )),
+        );
+    }
+    router
         .fallback_service(ServeDir::new(web))
         .layer(DefaultBodyLimit::max(96 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
@@ -71,6 +98,7 @@ async fn shutdown() {
 #[tokio::main]
 async fn main() -> Result<()> {
     let token = env::var("SESSIONS_ADMIN_TOKEN").context("SESSIONS_ADMIN_TOKEN is required")?;
+    let gateway = gateway::Gateway::load(&token)?;
     let grants: Vec<Grant> = match env::var_os("SESSIONS_AGENTS_FILE") {
         Some(path) => serde_json::from_slice(
             &tokio::fs::read(path)
@@ -87,6 +115,7 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|| "data".into())
             .into(),
         proxy,
+        gateway.as_ref().map(|auth| auth.base.clone()),
     )
     .await?;
     let web = env::var_os("SESSIONS_WEB_DIR")
@@ -97,11 +126,17 @@ async fn main() -> Result<()> {
     )
     .await?;
     let task = tokio::spawn(scheduler::run(st.clone()));
-    axum::serve(listener, routes(st.clone(), web))
+    axum::serve(listener, routes(st.clone(), web, gateway))
         .with_graceful_shutdown(shutdown())
         .await?;
     task.abort();
-    let handles: Vec<_> = st.sessions.read().await.values().cloned().collect();
+    let handles: Vec<_> = st
+        .sessions
+        .read()
+        .await
+        .values()
+        .map(|entry| entry.session.clone())
+        .collect();
     for handle in handles {
         let mut session = handle.lock().await;
         session.lease = None;

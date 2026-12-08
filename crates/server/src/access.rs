@@ -51,6 +51,7 @@ pub struct Principal {
     pub name: String,
     pub operator: bool,
     pub allow_input: bool,
+    pub allow_provision: bool,
     sessions: HashSet<String>,
     hash: [u8; 32],
 }
@@ -60,6 +61,8 @@ pub struct Grant {
     pub token: String,
     #[serde(default)]
     pub allow_input: bool,
+    #[serde(default)]
+    pub allow_provision: bool,
     pub sessions: HashSet<String>,
 }
 pub struct Access(Vec<Principal>);
@@ -73,6 +76,7 @@ impl Access {
                 name: "operator".into(),
                 token,
                 allow_input: true,
+                allow_provision: true,
                 sessions: HashSet::new(),
             },
             true,
@@ -91,6 +95,7 @@ impl Access {
                 name: g.name,
                 operator,
                 allow_input: g.allow_input,
+                allow_provision: g.allow_provision,
                 sessions: g.sessions,
                 hash,
             });
@@ -112,8 +117,20 @@ impl Access {
     }
 }
 impl Principal {
-    pub fn allowed(&self, id: &str) -> bool {
-        self.operator || self.sessions.contains(id)
+    pub fn allowed(&self, id: &str, provisioned_by: Option<&str>) -> bool {
+        self.operator
+            || self.sessions.contains(id)
+            || (self.allow_provision && provisioned_by == Some(self.name.as_str()))
+    }
+    pub fn require_provision(&self) -> Result<()> {
+        if self.allow_provision {
+            Ok(())
+        } else {
+            Err(Error(
+                StatusCode::FORBIDDEN,
+                "profile provisioning permission required",
+            ))
+        }
     }
     pub fn require_operator(&self) -> Result<()> {
         if self.operator {

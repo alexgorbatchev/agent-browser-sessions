@@ -52,6 +52,7 @@ impl Browser {
         )
         .env_remove("SESSIONS_ADMIN_TOKEN")
         .env_remove("SESSIONS_AGENTS_FILE")
+        .env_remove("SESSIONS_GATEWAY_KEY")
         .env_remove("SESSIONS_NOTIFICATION_WEBHOOK")
         .env("DISPLAY", &display.name)
         .env("XAUTHORITY", &display.authority)
@@ -197,6 +198,29 @@ impl Browser {
             result["page"].clone(),
             !selector.is_empty() && result["ready"] == true,
         ))
+    }
+    pub async fn check_candidates(&self, origin: &str) -> Result<Value> {
+        let script = format!(
+            r#"const page = (() => {{{PAGE_STATE}}})();
+            if (page.challenge || page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return null;
+            const controls = document.querySelectorAll("a[id],button[id],[aria-label],[data-testid]");
+            const candidates = new Map();
+            for (const node of controls) {{
+                if (!node.getClientRects().length || node.matches("input,textarea,[contenteditable]")) continue;
+                const label = (node.getAttribute("aria-label") || node.innerText || "").trim().slice(0, 120);
+                for (const name of ["data-testid", "aria-label", "id"]) {{
+                    const value = node.getAttribute(name);
+                    if (!value || value.length > 128) continue;
+                    const selector = node.localName + "[" + name + '="' + CSS.escape(value) + '"]';
+                    if (!candidates.has(selector)) candidates.set(selector, {{selector, label}});
+                }}
+                if (candidates.size >= 100) break;
+            }}
+            return {{url:location.href, candidates:Array.from(candidates.values()).slice(0, 100)}};"#,
+        );
+        let result = self.script(&script, json!(["", origin])).await?;
+        anyhow::ensure!(!result.is_null(), "page changed during inspection");
+        Ok(result)
     }
     async fn element(&self, selector: &str) -> Result<String> {
         let element = self

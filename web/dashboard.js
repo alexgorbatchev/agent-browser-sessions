@@ -4,7 +4,8 @@ const names = {
   needs_sign_in: "Needs sign-in", error: "Check failed",
 };
 const priorities = {needs_sign_in: 0, error: 1, active: 2, private: 3, idle: 4};
-const tabKey = "browser-sessions.dashboard";
+const signInId = location.pathname.match(/^\/sign-in\/([a-z0-9-]{1,64})$/)?.[1];
+const tabKey = signInId ? "browser-sessions.sign-in." + signInId : "browser-sessions.dashboard";
 let token = "";
 let role = "";
 let sessions = [];
@@ -13,11 +14,12 @@ let revision = 0;
 let updating = false;
 let framePending = false;
 let listError = "";
+let startSignIn = !!signInId;
 let frameTimer, listTimer, renewalTimer;
 const cardViews = new Map();
 const frames = new Map();
 
-const selected = () => location.hash.match(/^#\/sessions\/([a-zA-Z0-9_-]+)$/)?.[1];
+const selected = () => signInId ?? location.hash.match(/^#\/sessions\/([a-zA-Z0-9_-]+)$/)?.[1];
 const base = id => "/api/sessions/" + encodeURIComponent(id);
 const label = state => names[state] ?? "Unknown";
 const masked = state => state === "private" || (state === "needs_sign_in" && role !== "operator");
@@ -43,10 +45,10 @@ function message(id, text = "") {
 }
 
 async function request(path, {method = "GET", body, lease, image = false, keepalive = false} = {}) {
-  const headers = {Authorization: "Bearer " + token};
+  const headers = signInId ? {} : {Authorization: "Bearer " + token};
   if (lease) headers["X-Session-Lease"] = lease;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, {
+  const response = await fetch(signInId ? "/sign-in" + path : path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store", credentials: "same-origin", redirect: "error", keepalive,
   });
@@ -114,10 +116,10 @@ function signedOut({forget = true} = {}) {
   token = "";
   $("filter").value = "";
   if (forget) saveTab();
-  $("auth").hidden = false;
+  $("auth").hidden = !!signInId;
   $("sign-out").hidden = $("overview").hidden = $("detail").hidden = true;
   $("credential").value = "";
-  $("credential").focus();
+  if (!signInId) $("credential").focus();
   if ($("create-dialog").open) $("create-dialog").close();
 }
 
@@ -232,6 +234,10 @@ function detail(session) {
   $("name").textContent = session?.label ?? selected();
   document.title = $("name").textContent + " · Browser sessions";
   const own = control?.id === session?.id && !!control;
+  if (signInId) {
+    renderSignIn(session, own);
+    return;
+  }
   const protectedFrame = !session || masked(session.status);
   if (own || protectedFrame) clearFrame($("stage"));
   $("desktop").hidden = !own;
@@ -247,7 +253,27 @@ function detail(session) {
   message("stage-message", own || frames.has($("stage")) ? "" : fallback);
 }
 
+function renderSignIn(session, own) {
+  const pending = session?.status === "needs_sign_in";
+  $("desktop").hidden = !own;
+  const site = session?.url ? new URL(session.url).hostname : "";
+  $("details").textContent = site;
+  $("mode").textContent = own ? "Use the browser below to sign in." : "";
+  $("control").hidden = !own && !pending;
+  $("control").textContent = own ? "Done signing in" : "Open sign-in";
+  const messageText = !session ? "Session unavailable." : pending ? "Opening private browser…"
+    : session.status === "private" ? "Sign-in is open in another tab."
+    : session.status === "error" ? "The browser hit an error. Tell the agent and close this tab."
+    : "Sign-in handoff complete. You can close this tab.";
+  message("stage-message", own ? "" : messageText);
+  if (startSignIn && pending && document.visibilityState === "visible" && !document.prerendering) {
+    startSignIn = false;
+    queueMicrotask(() => $("control").click());
+  }
+}
+
 async function refreshDetailFrame() {
+  if (signInId) return;
   const id = selected();
   const session = sessions.find(s => s.id === id);
   if (!session || framePending || document.hidden || control?.id === id || masked(session.status)) return;
@@ -274,7 +300,7 @@ async function update() {
   const stamp = revision;
   updating = true;
   try {
-    const next = await request("/api/sessions");
+    const next = signInId ? [await request(base(signInId))] : await request("/api/sessions");
     if (stamp !== revision) return;
     if (listError && $("notice").textContent === listError) message("notice");
     listError = "";
@@ -330,11 +356,11 @@ async function connect(credential, saved = {}) {
     else saveTab();
     message("notice", notice);
     $("auth").hidden = true;
-    $("sign-out").hidden = false;
+    $("sign-out").hidden = !!signInId;
     route();
   } catch (error) {
     signedOut({forget: !saved.token || error.status === 401});
-    message("notice", error.message);
+    message("notice", signInId ? "Reload this link to reconnect through PocketID." : error.message);
   }
 }
 
@@ -369,6 +395,7 @@ window.addEventListener("pageshow", event => {
 $("control").onclick = async () => {
   const id = selected();
   if (!id || $("control").disabled) return;
+  startSignIn = false;
   $("control").disabled = true;
   const stamp = ++revision;
   try {
@@ -435,5 +462,9 @@ $("create-session").onsubmit = async event => {
 };
 
 const saved = readTab();
-if (saved.token) void connect(saved.token, saved);
+if (signInId) {
+  document.querySelector(".back").hidden = true;
+  void connect("", saved);
+}
+else if (saved.token) void connect(saved.token, saved);
 else signedOut();

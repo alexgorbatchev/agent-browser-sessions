@@ -1,6 +1,7 @@
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 
 fn cli() -> Command {
@@ -65,53 +66,15 @@ fn skill_reports_output_failure() {
 
 #[test]
 fn lease_actions_send_scoped_headers_and_preserve_server_failures() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let worker = thread::spawn(move || {
-        for status in ["200 OK", "409 Conflict"] {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "POST /api/sessions/test/action HTTP/1.1");
-            let mut headers = String::new();
-            loop {
-                line.clear();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                headers.push_str(&line.to_lowercase());
-            }
-            assert!(headers.contains("authorization: bearer test-api"));
-            assert!(headers.contains("x-session-lease: test-lease"));
-            let len: usize = headers
-                .lines()
-                .find_map(|s| s.strip_prefix("content-length: "))
-                .unwrap()
-                .parse()
-                .unwrap();
-            let mut data = vec![0; len];
-            reader.read_exact(&mut data).unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&data).unwrap(),
-                serde_json::json!({"action":"read"})
-            );
-            let result = if status.starts_with("200") {
-                r#"{"text":"visible"}"#
-            } else {
-                r#"{"error":"lease expired"}"#
-            };
-            write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}", result.len()).unwrap();
-        }
-    });
+    let path = "/api/sessions/test/action";
+    let read = Some(json!({"action":"read"}));
+    let (base, worker) = mock_service([
+        (path, read.clone(), true, 200, json!({"text":"visible"})),
+        (path, read, true, 409, json!({"error":"lease expired"})),
+    ]);
     let run = || {
-        cli()
+        scoped_cli(&base)
             .args(["--json", "read", "test"])
-            .env("BROWSER_SESSIONS_URL", &base)
-            .env("BROWSER_SESSIONS_TOKEN", "test-api")
-            .env("BROWSER_SESSIONS_LEASE", "test-lease")
-            .env("NO_PROXY", "*")
             .output()
             .unwrap()
     };
@@ -125,5 +88,388 @@ fn lease_actions_send_scoped_headers_and_preserve_server_failures() {
             .unwrap()
             .contains("HTTP 409: lease expired")
     );
+    worker.join().unwrap();
+}
+
+fn mock_service(
+    expectations: impl IntoIterator<Item = (&'static str, Option<Value>, bool, u16, Value)>
+    + Send
+    + 'static,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        for (path, body, leased, status, response) in expectations {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let method = if body.is_some() { "POST" } else { "GET" };
+            assert_eq!(line.trim(), format!("{method} {path} HTTP/1.1"));
+            let mut headers = String::new();
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            assert!(headers.contains("authorization: bearer scoped-test\r\n"));
+            assert_eq!(headers.contains("x-session-lease: test-lease\r\n"), leased);
+            if let Some(expected) = body {
+                let len = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut data = vec![0; len];
+                reader.read_exact(&mut data).unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&data).unwrap(), expected);
+            }
+            let response = if status == 204 {
+                String::new()
+            } else {
+                response.to_string()
+            };
+            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+    (base, worker)
+}
+
+fn scoped_cli(base: &str) -> Command {
+    let mut command = cli();
+    command
+        .env("BROWSER_SESSIONS_URL", base)
+        .env("BROWSER_SESSIONS_TOKEN", "scoped-test")
+        .env("BROWSER_SESSIONS_LEASE", "test-lease")
+        .env("NO_PROXY", "*");
+    command
+}
+
+#[test]
+fn cli_profiles_and_account_checks_preserve_the_service_contract() {
+    const SITE: &str = "https://example.org/orders";
+    const MARKER: &str = "#sign-out";
+    const ID: &str = "orders";
+    let profile = json!({"id":ID,"label":"Orders\nTest","status":"idle"});
+    let (base, worker) = mock_service([
+        ("/api/sessions", None, false, 200, json!([])),
+        ("/api/sessions", None, false, 200, json!([profile])),
+        ("/api/sessions/orders", None, false, 200, profile.clone()),
+        (
+            "/api/sessions",
+            Some(
+                json!({"id":ID,"label":"Orders","url":SITE,"refresh_seconds":900,"ready_selector":MARKER}),
+            ),
+            false,
+            201,
+            profile,
+        ),
+        (
+            "/api/provision",
+            Some(json!({"id":ID,"label":"Orders","url":SITE})),
+            false,
+            201,
+            json!({"sign_in_url":"https://sessions.example.org/sign-in/orders"}),
+        ),
+        (
+            "/api/sessions/orders/acquire",
+            Some(json!({})),
+            false,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/renew",
+            Some(json!({})),
+            true,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"navigate","url":SITE})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"check_candidates"})),
+            true,
+            200,
+            json!({"candidates":[MARKER]}),
+        ),
+        (
+            "/api/sessions/orders/schedule",
+            Some(json!({"url":SITE,"ready_selector":MARKER})),
+            true,
+            200,
+            json!({"refresh_seconds":900}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"click","selector":MARKER})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"fill","selector":"#query","text":"  test\n"})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"challenge"})),
+            true,
+            200,
+            json!({"status":"needs_sign_in"}),
+        ),
+        (
+            "/api/sessions/orders/release",
+            Some(json!({})),
+            true,
+            204,
+            Value::Null,
+        ),
+    ]);
+    let run = |args: &[&str]| {
+        let result = scoped_cli(&base).args(args).output().unwrap();
+        assert!(result.status.success(), "{args:?}: {:?}", result.stderr);
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(run(&["list"]), "No sessions available.\n");
+    let table = run(&["list"]);
+    assert!(table.contains("Orders Test") && table.contains("Controller"));
+    assert!(run(&["inspect", ID]).contains("\"status\": \"idle\""));
+    assert!(
+        run(&[
+            "create",
+            ID,
+            "--label",
+            "Orders",
+            "--url",
+            SITE,
+            "--refresh-seconds",
+            "900",
+            "--ready-selector",
+            MARKER
+        ])
+        .contains("\"id\": \"orders\"")
+    );
+    assert!(
+        run(&["provision", ID, "--label", "Orders", "--url", SITE]).contains("/sign-in/orders")
+    );
+    assert!(run(&["acquire", ID]).contains("test-lease"));
+    assert!(run(&["renew", ID]).contains("test-lease"));
+    assert!(run(&["navigate", ID, SITE]).contains("\"ok\": true"));
+    assert!(run(&["check-candidates", ID]).contains(MARKER));
+    assert!(run(&["enable-checks", ID, SITE, MARKER]).contains("900"));
+    assert!(run(&["click", ID, MARKER]).contains("\"ok\": true"));
+    let mut fill = scoped_cli(&base)
+        .args(["fill", ID, "#query"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    fill.stdin.take().unwrap().write_all(b"  test\n").unwrap();
+    assert!(fill.wait_with_output().unwrap().status.success());
+    assert!(run(&["challenge", ID]).contains("needs_sign_in"));
+    assert!(run(&["release", ID]).contains("\"ok\": true"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn mcp_refuses_an_operator_token() {
+    let (base, worker) =
+        mock_service([("/api/whoami", None, false, 200, json!({"role":"operator"}))]);
+    let result = scoped_cli(&base).arg("mcp").output().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("requires a scoped agent credential")
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
+    let sign_in_url = "https://sessions.example.org/sign-in/orders";
+    let site = "https://example.org/orders";
+    let marker = "#sign-out";
+    let (base, worker) = mock_service([
+        ("/api/whoami", None, false, 200, json!({"role":"agent"})),
+        ("/api/sessions", None, false, 200, json!([])),
+        (
+            "/api/provision",
+            Some(json!({"id":"orders","label":"Orders","url":site})),
+            false,
+            200,
+            json!({"id":"orders","status":"needs_sign_in","sign_in_url":sign_in_url}),
+        ),
+        (
+            "/api/sessions/orders",
+            None,
+            false,
+            200,
+            json!({"id":"orders","status":"idle"}),
+        ),
+        (
+            "/api/sessions/orders/acquire",
+            Some(json!({})),
+            false,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"navigate","url":site})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"read"})),
+            true,
+            200,
+            json!({"text":"Orders"}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"check_candidates"})),
+            true,
+            200,
+            json!({"candidates":[marker]}),
+        ),
+        (
+            "/api/sessions/orders/release",
+            Some(json!({})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/acquire",
+            Some(json!({})),
+            false,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/schedule",
+            Some(json!({"url":site,"ready_selector":marker})),
+            true,
+            400,
+            json!({"error":"selector is missing"}),
+        ),
+        (
+            "/api/sessions/orders/release",
+            Some(json!({})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+        (
+            "/api/sessions/orders/acquire",
+            Some(json!({})),
+            false,
+            200,
+            json!({"lease_id":"test-lease"}),
+        ),
+        (
+            "/api/sessions/orders/schedule",
+            Some(json!({"url":site,"ready_selector":marker})),
+            true,
+            200,
+            json!({"refresh_seconds":900}),
+        ),
+        (
+            "/api/sessions/orders/release",
+            Some(json!({})),
+            true,
+            200,
+            json!({"ok":true}),
+        ),
+    ]);
+    let mut child = scoped_cli(&base)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut exchange = |request: Value| -> Value {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        if request.get("id").is_none() {
+            return Value::Null;
+        }
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "MCP server closed");
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], request["id"]);
+        assert!(response.get("error").is_none(), "{response}");
+        response["result"].clone()
+    };
+    let server = exchange(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }}),
+    );
+    assert!(server["capabilities"]["tools"].is_object());
+    assert_eq!(server["serverInfo"]["name"], "agent-browser-sessions");
+    exchange(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = exchange(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(tools["tools"].as_array().unwrap().iter().any(|tool| {
+        tool["name"] == "provision_session" && tool["inputSchema"]["properties"]["url"].is_object()
+    }));
+    let sessions = exchange(
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"list_sessions","arguments":{}
+        }}),
+    );
+    assert_eq!(sessions["structuredContent"]["sessions"], json!([]));
+    let profile = exchange(
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+            "name":"provision_session","arguments":{"id":"orders","label":"Orders","url":"https://example.org/orders"}
+        }}),
+    );
+    assert_eq!(profile["structuredContent"]["sign_in_url"], sign_in_url);
+    assert!(!profile.to_string().contains("scoped-test"));
+    let mut call = |id, name, arguments| {
+        exchange(
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        )
+    };
+    let profile = call(5, "get_session", json!({"id":"orders"}));
+    assert_eq!(profile["structuredContent"]["status"], "idle");
+    let page = call(6, "read_account_page", json!({"id":"orders","url":site}));
+    assert_eq!(page["structuredContent"]["page"]["text"], "Orders");
+    assert_eq!(
+        page["structuredContent"]["check_candidates"],
+        json!([marker])
+    );
+    let args = json!({"id":"orders","url":site,"selector":marker});
+    let rejected = call(7, "enable_login_checks", args.clone());
+    assert_eq!(rejected["isError"], true);
+    assert!(
+        rejected["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("selector is missing")
+    );
+    let schedule = call(8, "enable_login_checks", args);
+    assert_eq!(schedule["structuredContent"]["refresh_seconds"], 900);
+    drop(input);
+    assert!(child.wait().unwrap().success());
     worker.join().unwrap();
 }

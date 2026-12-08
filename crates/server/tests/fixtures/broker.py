@@ -17,8 +17,11 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-ADMIN, READER, EDITOR = [secrets.token_hex(24) for _ in range(3)]
+ADMIN, READER, EDITOR, PROVISIONER = [secrets.token_hex(24) for _ in range(4)]
+GATEWAY_KEY = secrets.token_hex(24)
+ORIGIN = "https://sessions.example.org"
 PROFILE = {"id": "orders", "label": "Orders", "url": "https://example.org/", "ready_selector": "main"}
+NEW_PROFILE = {"id": "new-profile", "label": "New profile", "url": "https://example.org/"}
 BINARY = sys.argv[1]
 
 
@@ -101,16 +104,19 @@ def run(tmp):
     grants.write_text(json.dumps([
         {"name": "reporter", "token": READER, "sessions": ["orders"]},
         {"name": "editor", "token": EDITOR, "sessions": ["orders"], "allow_input": True},
+        {"name": "provisioner", "token": PROVISIONER, "sessions": [], "allow_provision": True},
     ]))
     hook = HTTPServer(("127.0.0.1", 0), Notice)
     hook.events = []
     threading.Thread(target=hook.serve_forever, daemon=True).start()
     env = {**os.environ, "SESSIONS_BIND": free_address(), "SESSIONS_CHROMEDRIVER": str(driver),
            "SESSIONS_SELKIES": str(viewer),
+           "SESSIONS_SIGN_IN_BASE": ORIGIN, "SESSIONS_GATEWAY_KEY": GATEWAY_KEY,
+           "SESSIONS_GATEWAY_USER": "owner", "SESSIONS_WEB_DIR": str(Path(__file__).resolve().parents[4] / "web"),
            "SESSIONS_DATA_DIR": str(tmp / "data"), "SESSIONS_AGENTS_FILE": str(grants),
            "SESSIONS_ADMIN_TOKEN": ADMIN, "SESSIONS_NOTIFICATION_WEBHOOK": f"http://127.0.0.1:{hook.server_port}/notify"}
 
-    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None):
+    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None, extra=None):
         url = "http://" + env["SESSIONS_BIND"] + path
         headers = {"Content-Type": "application/json"}
         if token:
@@ -119,6 +125,8 @@ def run(tmp):
             headers["X-Session-Lease"] = lease
         if desktop_cookie:
             headers["Cookie"] = "sessions_desktop=" + desktop_cookie
+        if extra:
+            headers.update(extra)
         req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, headers)
         try:
             resp = urllib.request.urlopen(req, timeout=10)
@@ -159,6 +167,22 @@ def run(tmp):
         assert request("/api/sessions", PROFILE, status=201)["status"] == "idle"
         request("/api/sessions", PROFILE, status=409)
         request("/api/sessions", {**PROFILE, "id": "second"}, status=201)
+        request("/api/provision", NEW_PROFILE, READER, status=403)
+        request("/api/provision", NEW_PROFILE, None, status=401)
+        request("/api/provision", {**NEW_PROFILE, "url": "https://127.0.0.1"}, PROVISIONER, status=400)
+        request("/api/provision", {**NEW_PROFILE, "ready_selector": "main"}, PROVISIONER, status=400)
+        request("/api/provision", {**NEW_PROFILE, "id": "orders"}, PROVISIONER, status=409)
+        provisioned = request("/api/provision", NEW_PROFILE, PROVISIONER, status=201)
+        assert provisioned["status"] == "needs_sign_in"
+        assert provisioned["sign_in_url"] == ORIGIN + "/sign-in/new-profile"
+        assert request("/api/provision", NEW_PROFILE, PROVISIONER)["status"] == "needs_sign_in"
+        request("/api/provision", {**NEW_PROFILE, "url": "https://other.example/"}, PROVISIONER, status=409)
+        assert [s["id"] for s in request("/api/sessions", token=PROVISIONER)] == ["new-profile"]
+        session("", token=PROVISIONER, status=404)
+        request("/api/sessions/new-profile", token=READER, status=404)
+        request("/api/sessions/new-profile/acquire", {}, PROVISIONER, status=423)
+        request("/api/sessions/new-profile/takeover", {}, PROVISIONER, status=403)
+        request("/api/sessions/new-profile/watch", token=PROVISIONER, status=423)
         for sid, suffix, selector in [("healthy", "", "main"), ("needs-login", "signed-out", "main"),
                                       ("changed", "", ".missing"), ("offline", "unreachable", "main")]:
             request("/api/sessions", {**PROFILE, "id": sid, "url": PROFILE["url"] + suffix,
@@ -222,6 +246,33 @@ def run(tmp):
         assert request("/api/sessions/offline")["last_synced"] is None
         assert session("")["last_synced"]
     with running(env):
+        assert request("/api/sessions/new-profile", token=PROVISIONER)["status"] == "needs_sign_in"
+        setup_path = "/api/sessions/new-profile"
+        handoff_path = "/sign-in" + setup_path
+        trusted = {"X-Forwarded-User": "owner", "X-Sessions-Gateway": GATEWAY_KEY, "Origin": ORIGIN}
+        request("/sign-in/new-profile", status=401)
+        request("/sign-in/new-profile", token=None, extra={"X-Forwarded-User": "owner"}, status=401)
+        request("/sign-in/new-profile", token=None, extra={**trusted, "X-Forwarded-User": "other"}, status=401)
+        assert b"Browser sessions" in request("/sign-in/new-profile", token=None, extra=trusted)
+        assert request(setup_path)["status"] == "needs_sign_in"
+        request(handoff_path + "/takeover", {}, token=None, extra={**trusted, "Origin": "https://other.example"}, status=403)
+        setup_check = {"url": "https://example.org/account", "ready_selector": ".account-only"}
+        request(setup_path + "/schedule", setup_check, PROVISIONER, status=400)
+        human = request(handoff_path + "/takeover", {}, token=None, extra=trusted)["lease_id"]
+        request(setup_path + "/schedule", setup_check, ADMIN, human, status=423)
+        request(handoff_path + "/release", {}, None, human, extra=trusted)
+        setup_lease = request(setup_path + "/acquire", {}, PROVISIONER)["lease_id"]
+        read = request(setup_path + "/action", {"action": "check_candidates"}, PROVISIONER, setup_lease)
+        assert read["candidates"] == [{"selector": ".account-only", "label": "Account"}]
+        request(setup_path + "/schedule", {**setup_check, "url": "https://other.example/"}, PROVISIONER, setup_lease, status=400)
+        for marker in (".missing", "main"):
+            request(setup_path + "/schedule", {**setup_check, "ready_selector": marker}, PROVISIONER, setup_lease, status=400)
+        assert request(setup_path, token=PROVISIONER)["refresh_seconds"] == 0
+        scheduled = request(setup_path + "/schedule", setup_check, PROVISIONER, setup_lease)
+        assert scheduled["refresh_seconds"] == 900 and scheduled["check_url"] == setup_check["url"]
+        assert scheduled["last_synced"] and scheduled["ready_selector"] == ".account-only"
+        request(setup_path + "/release", {}, PROVISIONER, setup_lease)
+        assert request("/api/provision", NEW_PROFILE, PROVISIONER)["refresh_seconds"] == 900
         assert session("")["status"] == "needs_sign_in"
         session("/thumbnail")
         session("/watch")
@@ -240,6 +291,18 @@ def run(tmp):
         stuck = request("/api/sessions/needs-login/takeover", {})["lease_id"]
         request("/api/sessions/needs-login/release", {}, lease=stuck, status=423)
         assert request("/api/sessions/needs-login")["status"] == "private"
+    updated_grants = json.loads(grants.read_text())
+    updated_grants[-1]["allow_provision"] = False
+    grants.write_text(json.dumps(updated_grants))
+    persisted = profiles / "new-profile.json"
+    metadata = json.loads(persisted.read_text())
+    metadata["record"].update(last_checked=0, last_synced=None)
+    persisted.write_text(json.dumps(metadata))
+    with running(env):
+        request("/api/provision", NEW_PROFILE, PROVISIONER, status=403)
+        request(setup_path, token=PROVISIONER, status=404)
+        assert request("/api/sessions", token=PROVISIONER) == []
+        assert eventually(lambda: request(setup_path)["last_synced"])
     hook.shutdown()
     hook.server_close()
 

@@ -43,6 +43,22 @@ enum Operation {
         #[arg(long)]
         ready_selector: Option<String>,
     },
+    /// Create or resume a profile and return its private sign-in link.
+    Provision {
+        id: String,
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        url: Url,
+    },
+    /// Find visible selectors for signed-in checks under the current lease.
+    CheckCandidates { id: String },
+    /// Verify a sign-in marker and enable scheduled checks under the current lease.
+    EnableChecks {
+        id: String,
+        url: Url,
+        selector: String,
+    },
     /// Print the session viewer URL. Use --open for a local browser.
     Watch {
         id: String,
@@ -67,6 +83,8 @@ enum Operation {
     Challenge { id: String },
     /// Print installation instructions for the companion skill.
     Skill,
+    /// Serve browser session tools over MCP stdio with a scoped agent token.
+    Mcp,
 }
 
 fn base_url() -> Result<Url> {
@@ -102,6 +120,7 @@ fn endpoint(base: &Url, parts: &[&str]) -> Result<Url> {
     Ok(url)
 }
 
+#[derive(Clone)]
 struct Service {
     base: Url,
     http: ureq::Agent,
@@ -124,15 +143,25 @@ impl Service {
     }
 
     fn request(&self, path: &[&str], body: Option<Value>, leased: bool) -> Result<Value> {
+        let lease = if leased {
+            Some(
+                env::var("BROWSER_SESSIONS_LEASE")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("set BROWSER_SESSIONS_LEASE to the acquired lease ID")?,
+            )
+        } else {
+            None
+        };
+        self.send(path, body, lease.as_deref())
+    }
+
+    fn send(&self, path: &[&str], body: Option<Value>, lease: Option<&str>) -> Result<Value> {
         let url = endpoint(&self.base, path)?;
         let auth = format!("Bearer {}", self.token);
         let mut response = if let Some(payload) = body {
             let mut req = self.http.post(url.as_str()).header("Authorization", auth);
-            if leased {
-                let lease = env::var("BROWSER_SESSIONS_LEASE")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or("set BROWSER_SESSIONS_LEASE to the acquired lease ID")?;
+            if let Some(lease) = lease {
                 req = req.header("X-Session-Lease", lease);
             }
             req.send_json(payload)?
@@ -170,6 +199,16 @@ impl Operation {
         match self {
             Self::List => service.request(&["api", "sessions"], None, false),
             Self::Inspect { id } => service.request(&["api", "sessions", &id], None, false),
+            Self::Provision { id, label, url } => service.request(
+                &["api", "provision"],
+                Some(json!({"id":id,"label":label,"url":url.as_str()})),
+                false,
+            ),
+            Self::EnableChecks { id, url, selector } => service.request(
+                &["api", "sessions", &id, "schedule"],
+                Some(json!({"url":url.as_str(),"ready_selector":selector})),
+                true,
+            ),
             Self::Create {
                 id,
                 label,
@@ -197,6 +236,7 @@ impl Operation {
             }
             command => {
                 let (id, data) = match command {
+                    Self::CheckCandidates { id } => (id, json!({"action":"check_candidates"})),
                     Self::Read { id } => (id, json!({"action":"read"})),
                     Self::Navigate { id, url } => {
                         (id, json!({"action":"navigate","url":url.as_str()}))
@@ -225,6 +265,9 @@ impl Operation {
 }
 
 fn run(cli: Cli, agent: bool) -> Result<()> {
+    if matches!(cli.command, Operation::Mcp) {
+        return mcp::run(Service::connect(base_url()?)?);
+    }
     let mut out = io::stdout().lock();
     match cli.command {
         Operation::Skill => out.write_all(SKILL.as_bytes())?,
@@ -335,3 +378,4 @@ mod tests {
         }
     }
 }
+mod mcp;

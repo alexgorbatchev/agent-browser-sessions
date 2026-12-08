@@ -1,6 +1,6 @@
 use crate::{
-    access::{Access, Error, Result, bad},
-    session::{Profile, Record, Session},
+    access::{Access, Error, Principal, Result, bad},
+    session::{Profile, Record, Session, View},
 };
 use anyhow::Context;
 use axum::http::{HeaderMap, StatusCode};
@@ -11,14 +11,28 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, Semaphore};
 pub type Shared = Arc<Store>;
 pub struct Store {
     pub access: Access,
     pub dir: PathBuf,
     pub proxy: SocketAddr,
-    pub sessions: RwLock<BTreeMap<String, Arc<Mutex<Session>>>>,
+    pub sign_in_base: Option<url::Url>,
+    pub sessions: RwLock<BTreeMap<String, Entry>>,
+    pub schedule_verifications: Semaphore,
     _lock: std::fs::File,
+}
+pub struct Entry {
+    pub owner: Option<String>,
+    pub session: Arc<Mutex<Session>>,
+}
+impl Entry {
+    fn new(session: Session) -> Self {
+        Self {
+            owner: session.record.provisioned_by.clone(),
+            session: Arc::new(Mutex::new(session)),
+        }
+    }
 }
 pub fn io_error() -> Error {
     Error(
@@ -27,7 +41,12 @@ pub fn io_error() -> Error {
     )
 }
 impl Store {
-    pub async fn load(access: Access, dir: PathBuf, proxy: SocketAddr) -> anyhow::Result<Shared> {
+    pub async fn load(
+        access: Access,
+        dir: PathBuf,
+        proxy: SocketAddr,
+        sign_in_base: Option<url::Url>,
+    ) -> anyhow::Result<Shared> {
         if !dir.exists() {
             tokio::fs::create_dir_all(&dir).await?;
         }
@@ -53,14 +72,16 @@ impl Store {
             let record: Record = serde_json::from_value(val["record"].clone())?;
             sessions.insert(
                 profile.id.clone(),
-                Arc::new(Mutex::new(Session::new(profile, record))),
+                Entry::new(Session::new(profile, record)),
             );
         }
         Ok(Arc::new(Self {
             access,
             dir,
             proxy,
+            sign_in_base,
             sessions: RwLock::new(sessions),
+            schedule_verifications: Semaphore::new(2),
             _lock: lock,
         }))
     }
@@ -74,25 +95,48 @@ impl Store {
             .into_bytes();
         atomic_write(&path, bytes).await.map_err(|_| io_error())
     }
-    pub async fn create(&self, profile: Profile) -> Result<crate::session::View> {
+    pub async fn create(
+        &self,
+        profile: Profile,
+        provisioner: Option<&Principal>,
+    ) -> Result<(bool, View)> {
         profile.validate()?;
         let mut sessions = self.sessions.write().await;
-        if sessions.contains_key(&profile.id) {
+        if let Some(existing) = sessions.get(&profile.id) {
+            if provisioner.is_some_and(|p| existing.owner.as_deref() == Some(&p.name)) {
+                let handle = existing.session.clone();
+                drop(sessions);
+                let mut existing = handle.lock().await;
+                if existing.profile.url == profile.url {
+                    return Ok((false, existing.view()));
+                }
+            }
             return Err(Error(StatusCode::CONFLICT, "profile already exists"));
         }
-        let mut session = Session::new(profile, Record::default());
+        let mut session = Session::new(
+            profile,
+            Record {
+                provisioned_by: provisioner.map(|p| p.name.clone()),
+                needs_sign_in: provisioner.is_some(),
+                ..Record::default()
+            },
+        );
         self.save(&session).await?;
         let view = session.view();
-        sessions.insert(session.profile.id.clone(), Arc::new(Mutex::new(session)));
-        Ok(view)
+        sessions.insert(session.profile.id.clone(), Entry::new(session));
+        Ok((true, view))
     }
     pub async fn get(&self, h: &HeaderMap, id: &str) -> Result<OwnedMutexGuard<Session>> {
         let p = self.access.auth(h)?;
         let nf = || Error(StatusCode::NOT_FOUND, "profile unavailable");
-        if !p.allowed(id) {
-            return Err(nf());
-        }
-        let handle = self.sessions.read().await.get(id).cloned().ok_or_else(nf)?;
+        let handle = self
+            .sessions
+            .read()
+            .await
+            .get(id)
+            .filter(|entry| p.allowed(id, entry.owner.as_deref()))
+            .map(|entry| entry.session.clone())
+            .ok_or_else(nf)?;
         Ok(handle.lock_owned().await)
     }
 }

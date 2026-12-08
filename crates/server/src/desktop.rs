@@ -270,7 +270,7 @@ pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Re
         .read()
         .await
         .get(id)
-        .cloned()
+        .map(|entry| entry.session.clone())
         .ok_or_else(denied)?;
     let stream = {
         let mut session = handle.lock().await;

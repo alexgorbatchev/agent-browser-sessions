@@ -23,6 +23,8 @@ pub struct Profile {
     pub id: String,
     pub label: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_url: Option<String>,
     #[serde(default)]
     pub refresh_seconds: u64,
     #[serde(default)]
@@ -54,8 +56,17 @@ impl Profile {
         if self.url.len() > 2048 || self.ready_selector.len() > 1024 {
             return Err(bad("URL or ready selector too long"));
         }
-        egress::website(&self.url).map_err(bad)?;
+        let site = egress::website(&self.url).map_err(bad)?;
+        if let Some(check) = &self.check_url {
+            let check_url = egress::website(check).map_err(bad)?;
+            if check.len() > 2048 || check_url.origin() != site.origin() {
+                return Err(bad("check URL must stay on the profile's origin"));
+            }
+        }
         Ok(())
+    }
+    pub fn check_url(&self) -> &str {
+        self.check_url.as_deref().unwrap_or(&self.url)
     }
     pub fn origin(&self) -> String {
         url::Url::parse(&self.url)
@@ -67,6 +78,8 @@ impl Profile {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioned_by: Option<String>,
     pub last_checked: Option<u64>,
     pub last_synced: Option<u64>,
     #[serde(default)]
@@ -236,6 +249,7 @@ mod tests {
             id: "demo".into(),
             label: "Demo".into(),
             url: "https://example.org".into(),
+            check_url: None,
             refresh_seconds: 30,
             ready_selector: "main".into(),
         }

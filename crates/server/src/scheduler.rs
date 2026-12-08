@@ -12,7 +12,13 @@ pub async fn run(st: Shared) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        let handles: Vec<_> = st.sessions.read().await.values().cloned().collect();
+        let handles: Vec<_> = st
+            .sessions
+            .read()
+            .await
+            .values()
+            .map(|entry| entry.session.clone())
+            .collect();
         for handle in handles {
             let Ok(mut s) = handle.try_lock_owned() else {
                 continue;
@@ -78,12 +84,12 @@ pub async fn run(st: Shared) {
     }
 }
 async fn check(st: &Shared, s: &mut Session) -> anyhow::Result<bool> {
-    let url = s.profile.url.clone();
+    let url = s.profile.check_url().to_owned();
     let selector = s.profile.ready_selector.clone();
-    let existing = s.browser.is_some();
+    let navigate = s.browser.is_some() || url != s.profile.url;
     let b = s.open(&st.dir, st.proxy).await?;
-    if existing {
-        b.navigate(&url).await?
+    if navigate {
+        b.navigate(&url).await?;
     }
     let p = b.page(&selector).await?;
     anyhow::ensure!(

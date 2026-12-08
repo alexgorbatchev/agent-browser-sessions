@@ -21,7 +21,7 @@ after(async () => {
   }
 });
 
-async function fixture(t, {role = "operator", initial = []} = {}) {
+async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
   const context = await browser.newContext({viewport: {width: 1120, height: 800}});
   const page = await context.newPage();
   if (measure) await page.coverage.startJSCoverage({resetOnNavigation: false});
@@ -44,8 +44,10 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
   const frame = await page.screenshot();
   await context.route("http://dashboard.test/**", async route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
-    const asset = ({"/": "index.html", "/dashboard.css": "dashboard.css", "/dashboard.js": "dashboard.js"})[path];
+    const rawPath = new URL(request.url()).pathname;
+    const gateway = rawPath.startsWith("/sign-in/api/");
+    const path = gateway ? rawPath.slice("/sign-in".length) : rawPath;
+    const asset = ({"/": "index.html", ["/sign-in/" + signIn]: "index.html", "/dashboard.css": "dashboard.css", "/dashboard.js": "dashboard.js"})[path];
     if (asset) {
       const type = asset.endsWith("html") ? "text/html" : asset.endsWith("css") ? "text/css" : "application/javascript";
       return route.fulfill({body: await readFile(new URL("../../web/" + asset, import.meta.url)), contentType: type});
@@ -56,7 +58,8 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
       state.desktopLoads++;
       return route.fulfill({body: '<main>Remote browser</main>', contentType: "text/html"});
     }
-    if (request.headers().authorization !== "Bearer fixture-token" || state.revoked)
+    if (gateway) assert.equal(request.headers().authorization, undefined);
+    if ((!gateway && request.headers().authorization !== "Bearer fixture-token") || state.revoked)
       return route.fulfill({status: 401, json: {error: "Invalid access token."}});
     if (path === "/api/whoami") {
       if (state.badAuth) return route.fulfill({status: 503, json: {error: "Try again later"}});
@@ -72,9 +75,10 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
       if (state.badList) return route.fulfill({status: 503, json: {error: "Try again later"}});
       return route.fulfill({json: sessions});
     }
-    const [, id, op] = path.match(/^\/api\/sessions\/([^/]+)\/(\w+)$/) ?? [];
+    const [, id, op] = path.match(/^\/api\/sessions\/([^/]+)(?:\/(\w+))?$/) ?? [];
     const session = sessions.find(s => s.id === id);
     if (!session) return route.fulfill({status: 404, json: {}});
+    if (!op) return route.fulfill({json: session});
     if (op === "thumbnail" || op === "watch") {
       (op === "thumbnail" ? state.thumbnails : state.watched).push(id);
       if (session.status === "private" || (session.status === "needs_sign_in" && role !== "operator"))
@@ -101,7 +105,7 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
     }
     return route.fulfill({json: {}});
   });
-  await page.goto("http://dashboard.test");
+  await page.goto("http://dashboard.test" + (signIn ? "/sign-in/" + signIn : ""));
   async function connect(value = "fixture-token") {
     await page.getByLabel("Browser sessions access token").fill(value);
     await page.getByRole("button", {name: "Connect", exact: true}).click();
@@ -291,4 +295,29 @@ test("transient startup failure preserves the connection and revocation clears i
   await page.reload();
   await page.getByLabel("Browser sessions access token").waitFor();
   assert.equal(await active.count(), 0);
+});
+
+test("private sign-in opens directly, survives reload, and returns control", async t => {
+  const {page, state} = await fixture(t, {signIn: "protected", initial: [
+    {...profiles[2], label: "Example account", url: "https://example.com/account"},
+  ]});
+  const desktop = page.frameLocator("#desktop");
+  const done = page.getByRole("button", {name: "Done signing in"});
+  await done.waitFor();
+  await desktop.getByText("Remote browser").waitFor();
+  assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
+  assert.equal(await page.getByRole("link", {name: "All sessions"}).isVisible(), false);
+  assert.equal(await page.getByText("example.com", {exact: true}).isVisible(), true);
+  await page.reload();
+  await done.waitFor();
+  await desktop.getByText("Remote browser").waitFor();
+  assert.equal(state.takeovers, 1);
+  assert.equal(state.renewals, 1);
+  assert.equal(state.watched.length, 0);
+  await done.click();
+  await page.getByText("Sign-in handoff complete. You can close this tab.").waitFor();
+  assert.equal(state.lease, null);
+  await page.reload();
+  await page.getByText("Sign-in handoff complete. You can close this tab.").waitFor();
+  assert.equal(state.takeovers, 1);
 });

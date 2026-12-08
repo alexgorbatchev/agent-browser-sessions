@@ -62,6 +62,9 @@ unset BROWSER_SESSIONS_LEASE
 | Setting | Where | Purpose |
 | --- | --- | --- |
 | `SESSIONS_ADMIN_TOKEN` | Server | Required operator credential, at least 32 bytes. |
+| `SESSIONS_SIGN_IN_BASE` | Server | Optional HTTPS origin for gateway-authenticated human sign-in. |
+| `SESSIONS_GATEWAY_USER` | Server | Expected authenticated owner identity from the trusted proxy. Required with `SESSIONS_SIGN_IN_BASE`. |
+| `SESSIONS_GATEWAY_KEY` | Server and proxy | Distinct secret of at least 32 bytes for validating proxy headers. Required with `SESSIONS_SIGN_IN_BASE`. |
 | `SESSIONS_AGENTS_FILE` | Server | Path to the JSON array of standing grants. The server reads it at startup. |
 | `SESSIONS_SELKIES` | Server | Optional path to the Selkies executable. Defaults to `selkies` on the runtime path. |
 | `SESSIONS_NOTIFICATION_WEBHOOK` | Server | Optional HTTP endpoint for sign-in notifications. It receives the event ID and profile ID. Deduplicate retries using the `Idempotency-Key` header. |
@@ -94,6 +97,20 @@ services:
 ```
 
 Use `--refresh-seconds` and `--ready-selector` when creating a profile to enable scheduled checks. Choose the site's authenticated landing page and a CSS selector visible on that page. Set `allow_input` to `true` only for jobs that need to click elements or fill fields.
+
+For agents that set up profiles, set `allow_provision` on the agent grant. A provisioning grant can start or resume a private profile setup and use the profiles it creates. Choose a distinct name for each agent and keep that name stable when rotating its token. Removing the grant revokes access to its profiles.
+
+Run `agent-browser-sessions provision ID --label NAME --url URL` with a stable ID and HTTPS starting page. Retrying the same ID and URL returns the existing profile. Give the operator the returned `sign_in_url`. After they finish, acquire a lease, navigate to a read-only account page on the same origin, and run `check-candidates ID`. Choose a selector that identifies a signed-in user and run `enable-checks ID URL SELECTOR`. The broker enables a check every 15 minutes once the selector is visible in the authenticated browser and absent in a clean one. Release the lease. Periodic checks pause while a session is controlled or awaiting sign-in. Website session expiry still applies.
+
+## Human sign-in links
+
+Configure an authenticating reverse proxy for `/sign-in/` on the HTTPS origin. After authenticating the caller, the proxy must overwrite `X-Forwarded-User` with its verified identity and `X-Sessions-Gateway` with its dedicated shared secret. Preserve the browser's `Origin` header. Set the expected owner on the server and restrict access to the proxy and its configuration. Keep the desktop on the same origin. Its browser access cookie is scoped to the session and depends on a valid human lease. Each link opens one profile for the authenticated owner. Link previews can fetch the page without taking control. The person completes sign-in in the private browser and selects **Done signing in**.
+
+## MCP clients
+
+Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. To set up new accounts, use an `allow_provision` grant with `allow_input` disabled and enable human sign-in links. The server describes the setup, account read, and check tools to the client.
+
+Hosted clients need a reachable MCP connection. With [OpenAI's Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels), run the tunnel client beside the broker and configure its stdio server command as `agent-browser-sessions mcp`. Restrict the tunnel to the intended ChatGPT workspace and connect the app there. The human sign-in origin can remain on a private network. The user needs network access to open the link.
 
 # Third-party notices
 

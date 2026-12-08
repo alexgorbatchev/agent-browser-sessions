@@ -1,5 +1,6 @@
 use crate::{
     access::{Error, Result, bad, busy, fail, private},
+    browser::Browser,
     desktop,
     egress::website,
     session::{Lease, Profile, Receipt, Session, View, now},
@@ -29,8 +30,8 @@ pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<Vie
         .read()
         .await
         .iter()
-        .filter(|(id, _)| p.allowed(id))
-        .map(|(_, s)| s.clone())
+        .filter(|(id, entry)| p.allowed(id, entry.owner.as_deref()))
+        .map(|(_, entry)| entry.session.clone())
         .collect();
     let views = futures_util::future::join_all(
         profiles
@@ -46,14 +47,137 @@ pub async fn create(
     Json(p): Json<Profile>,
 ) -> Result<(StatusCode, Json<View>)> {
     st.access.auth(&h)?.require_operator()?;
-    Ok((StatusCode::CREATED, Json(st.create(p).await?)))
+    let (_, profile) = st.create(p, None).await?;
+    Ok((StatusCode::CREATED, Json(profile)))
+}
+pub async fn provision(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(profile): Json<Profile>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let p = st.access.auth(&h)?;
+    p.require_provision()?;
+    if profile.refresh_seconds != 0
+        || !profile.ready_selector.is_empty()
+        || profile.check_url.is_some()
+    {
+        return Err(bad("verify scheduled checks after private sign-in"));
+    }
+    let (created, profile) = st.create(profile, Some(p)).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(with_sign_in_url(&st, &profile)?)))
+}
+
+fn with_sign_in_url(st: &Shared, view: &View) -> Result<Value> {
+    let mut output = serde_json::to_value(view).map_err(|_| fail())?;
+    if let Some(base) = &st.sign_in_base {
+        let mut link = base.clone();
+        link.set_path(&format!("/sign-in/{}", view.profile.id));
+        output["sign_in_url"] = link.as_str().into();
+    }
+    Ok(output)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSetup {
+    url: String,
+    ready_selector: String,
+}
+
+pub async fn setup_check(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(check): Json<CheckSetup>,
+) -> Result<Json<View>> {
+    const DEFAULT_CHECK_INTERVAL: u64 = 15 * 60;
+    let p = st.access.auth(&h)?;
+    p.require_provision()?;
+    let mut session = st.get(&h, &id).await?;
+    if !p.operator && session.record.provisioned_by.as_deref() != Some(&p.name) {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "profile ownership required to configure checks",
+        ));
+    }
+    let lease_id = lease_header(&h)?;
+    if session.lease(&p.name, lease_id)?.human || session.record.needs_sign_in {
+        return Err(private());
+    }
+    let profile = Profile {
+        check_url: Some(check.url),
+        ready_selector: check.ready_selector,
+        refresh_seconds: DEFAULT_CHECK_INTERVAL,
+        ..session.profile.clone()
+    };
+    profile.validate()?;
+    let _verification = st.schedule_verifications.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "check verification is busy, retry shortly",
+        )
+    })?;
+    let browser = session.browser.as_ref().ok_or_else(fail)?;
+    browser.navigate(profile.check_url()).await?;
+    let page = browser.page(&profile.ready_selector).await?;
+    ensure_page(&st, &mut session, &page).await?;
+    if !page.ready {
+        return Err(bad("selector is missing in the signed-in browser"));
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("sessions-check-")
+        .tempdir()
+        .map_err(|_| fail())?;
+    let guest = Browser::launch(directory.path(), st.proxy).await?;
+    let result = async {
+        guest.navigate(profile.check_url()).await?;
+        guest.page(&profile.ready_selector).await
+    }
+    .await;
+    guest.close().await;
+    let guest_page = result?;
+    if guest_page.url.starts_with("chrome-error:") || guest_page.url == "about:blank" {
+        return Err(fail());
+    }
+    if guest_page.ready {
+        return Err(bad("selector is also visible in the signed-out browser"));
+    }
+    let page = session
+        .browser
+        .as_ref()
+        .ok_or_else(fail)?
+        .page(&profile.ready_selector)
+        .await?;
+    ensure_page(&st, &mut session, &page).await?;
+    session.lease(&p.name, lease_id)?;
+    if !page.ready {
+        return Err(bad("selector is missing in the signed-in browser"));
+    }
+    let previous = std::mem::replace(&mut session.profile, profile);
+    let record = session.record.clone();
+    session.record.last_checked = Some(now());
+    session.record.last_synced = session.record.last_checked;
+    session.record.error = false;
+    if let Err(error) = st.save(&session).await {
+        session.profile = previous;
+        session.record = record;
+        return Err(error);
+    }
+    session.thumb = None;
+    Ok(Json(session.view()))
 }
 pub async fn get_profile(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<View>> {
-    Ok(Json(st.get(&h, &id).await?.view()))
+) -> Result<Json<Value>> {
+    let view = st.get(&h, &id).await?.view();
+    Ok(Json(with_sign_in_url(&st, &view)?))
 }
 pub async fn acquire(
     State(st): State<Shared>,
@@ -132,7 +256,7 @@ pub async fn release(
         if let Some(mut desktop) = s.lease.as_mut().and_then(|lease| lease.desktop.take()) {
             desktop.stop().await;
         }
-        let url = s.profile.url.clone();
+        let url = s.profile.check_url().to_owned();
         let sel = s.profile.ready_selector.clone();
         let b = s.browser.as_ref().ok_or_else(fail)?;
         // Operator relinquishes private mode explicitly. Always re-open the configured
@@ -193,6 +317,7 @@ pub enum Action {
     Click { selector: String },
     Fill { selector: String, text: String },
     Read,
+    CheckCandidates,
     Challenge,
     Pointer { x: i32, y: i32 },
     Text { text: String },
@@ -240,6 +365,9 @@ pub async fn action(
             s.record.error = false;
             st.save(&s).await?;
             return Ok(Json(page));
+        }
+        Action::CheckCandidates if !human => {
+            return Ok(Json(b.check_candidates(&origin).await?));
         }
         Action::Navigate { url } => {
             let target = website(&url).map_err(bad)?;
