@@ -110,7 +110,7 @@ Configure an authenticating reverse proxy for `/sign-in/` on the HTTPS origin. A
 
 Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. To set up new accounts, use an `allow_provision` grant with `allow_input` disabled and enable human sign-in links. The server describes the setup, account read, and check tools to the client.
 
-Hosted clients need a reachable MCP connection. With [OpenAI's Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels), run the tunnel client beside the broker and configure its stdio server command as `agent-browser-sessions mcp`. Restrict the tunnel to the intended ChatGPT workspace and connect the app there. The human sign-in origin can remain on a private network. The user needs network access to open the link.
+Remote clients can connect through a [Streamable HTTP bridge](https://github.com/supercorp-ai/supergateway) or a compatible private tunnel. Run the bridge on a host that can reach the broker and configure its stdio command as `agent-browser-sessions mcp`. Give each trust boundary its own bridge and scoped grant. Authenticate access to the remote MCP endpoint and use HTTPS outside loopback. The human sign-in origin can stay private as long as the operator can reach it.
 
 # Third-party notices
 
