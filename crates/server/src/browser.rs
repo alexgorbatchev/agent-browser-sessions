@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    io::ErrorKind,
     net::SocketAddr,
     path::Path,
     process::Stdio,
@@ -38,6 +39,57 @@ const PAGE_STATE: &str = r#"
             challenge, ready: !arguments[0] || visible(document.querySelector(arguments[0]))};
 "#;
 
+// The broker holds the data directory lock and serializes launches for each profile.
+// Chromium can recover its own dead processes, but refuses locks from a former container.
+async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
+    let lock = profile.join("SingletonLock");
+    let target = match tokio::fs::read_link(&lock).await {
+        Ok(target) => target,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+            return Ok(());
+        }
+        Err(error) => return Err(error).context("read Chromium singleton lock"),
+    };
+    let Some((host, pid)) = target.to_str().and_then(|target| target.rsplit_once('-')) else {
+        return Ok(());
+    };
+    if host.is_empty()
+        || host.contains('/')
+        || !pid.parse::<u32>().is_ok_and(|pid| pid > 0)
+        || host
+            == tokio::fs::read_to_string("/proc/sys/kernel/hostname")
+                .await?
+                .trim()
+    {
+        return Ok(());
+    }
+    let socket = profile.join("SingletonSocket");
+    match timeout(
+        Duration::from_millis(250),
+        tokio::net::UnixStream::connect(socket),
+    )
+    .await
+    {
+        Ok(Err(error))
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) => {}
+        _ => return Ok(()),
+    }
+    // Only remove Chromium's own links. The profile and the link targets stay untouched.
+    for entry in ["SingletonCookie", "SingletonSocket", "SingletonLock"] {
+        let path = profile.join(entry);
+        match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) if metadata.is_symlink() => tokio::fs::remove_file(path).await?,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("inspect Chromium singleton entry"),
+        }
+    }
+    Ok(())
+}
+
 impl Browser {
     pub async fn visual(&self, action: crate::visual::VisualAction) -> Result<Vec<u8>> {
         crate::visual::run(&self.display.name, &self.display.authority, action).await
@@ -54,6 +106,7 @@ impl Browser {
     ) -> Result<Self> {
         tokio::fs::create_dir_all(profile).await?;
         let profile = tokio::fs::canonicalize(profile).await?;
+        clear_retired_container_lock(&profile).await?;
         let display = Display::start().await?;
         let active_port = profile.join("DevToolsActivePort");
         match tokio::fs::remove_file(&active_port).await {
@@ -431,14 +484,52 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn recovers_retired_container_lock_without_touching_live_or_regular_files() -> Result<()>
+    {
+        let profile = tempfile::tempdir()?;
+        let dir = profile.path();
+        let socket = dir.join("live.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        std::os::unix::fs::symlink("retired-container-2315", dir.join("SingletonLock"))?;
+        std::os::unix::fs::symlink(&socket, dir.join("SingletonSocket"))?;
+        tokio::fs::write(dir.join("SingletonCookie"), "untouched").await?;
+
+        clear_retired_container_lock(dir).await?;
+        assert!(dir.join("SingletonLock").is_symlink());
+        assert!(dir.join("SingletonSocket").is_symlink());
+
+        drop(listener);
+        clear_retired_container_lock(dir).await?;
+        assert!(!dir.join("SingletonLock").is_symlink());
+        assert!(!dir.join("SingletonSocket").is_symlink());
+        assert!(socket.exists());
+        assert_eq!(
+            tokio::fs::read_to_string(dir.join("SingletonCookie")).await?,
+            "untouched"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     #[ignore = "requires the packaged Chromium, TigerVNC, agent-browser and Xvfb"]
     async fn visual_and_programmatic_input_share_a_browser() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let browser = Browser::launch_profile(profile.path(), "127.0.0.1:9".parse()?, true).await?;
         let result = async {
             browser.navigate("data:text/html,<input aria-label=Memo style='width:240px;height:120px'><button onclick=\"document.title='Clicked'\">Apply</button>").await?;
-            // A directly launched Chromium window can leave focus in the address bar.
-            browser.visual(crate::visual::VisualAction::Click { x: 90, y: 140 }).await?;
+            // X11 can still be painting the first frame after navigation completes.
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    browser.visual(crate::visual::VisualAction::Click { x: 90, y: 140 }).await?;
+                    let focused = browser.script(
+                        "return document.activeElement === document.querySelector('input')",
+                        json!([]),
+                    ).await?;
+                    if focused == true {
+                        break Ok::<_, anyhow::Error>(());
+                    }
+                }
+            }).await.context("focus the input through TigerVNC")??;
             browser.visual(crate::visual::VisualAction::Type { text: "hello".into() }).await?;
             let value = browser.script("return document.querySelector('input').value", json!([])).await?;
             assert_eq!(value, "hello");

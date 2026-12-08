@@ -104,7 +104,7 @@ function cardCheckHint(session) {
   if (session.check_state === "paused" || session.check_state === "paused_for_control" || session.check_state === "paused_for_sign_in") {
     return "Checks paused";
   }
-  return "No check";
+  return "No login check";
 }
 
 function siteHost(session) {
@@ -154,17 +154,19 @@ function displayFrame(container, snapshot, alt) {
 }
 
 const narrowViewer = matchMedia("(max-width: 42rem)");
-let fitDesktop = false;
+let fitDesktop = true;
 let panDesktop = false;
 
 function sizeDesktop() {
   const stage = $("stage");
   const narrow = narrowViewer.matches && !$("desktop").hidden;
   const native = narrow && !fitDesktop;
-  const pan = native && panDesktop;
+  const pan = native && (!control || panDesktop);
   $("fit").hidden = !narrow;
-  $("pan").hidden = !native;
-  $("fit").setAttribute("aria-pressed", String(fitDesktop));
+  $("fit").textContent = fitDesktop ? "Full size" : "Fit";
+  $("fit").title = fitDesktop ? "Show the desktop at full size" : "Fit the entire desktop in the viewport";
+  $("pan").hidden = !native || !control;
+  $("pan").textContent = panDesktop ? "Interact" : "Pan";
   $("pan").setAttribute("aria-pressed", String(pan));
   stage.classList.toggle("native", native);
   stage.classList.toggle("panning", pan);
@@ -182,6 +184,7 @@ function loadDesktop(url, force = false) {
   const frame = $("desktop");
   if (!force && frame.getAttribute("src") === url && !frame.hidden) return;
   if (force) frame.removeAttribute("src");
+  if (frame.hidden) fitDesktop = !signInId;
   frame.hidden = false;
   sizeDesktop();
   if (force) queueMicrotask(() => { if (!frame.hidden) frame.src = url; });
@@ -422,7 +425,7 @@ function detail(session) {
   } else if (!streamingWatch) {
     void ensureWatch(session);
   }
-  $("details").textContent = session?.controller && !own
+  $("details").textContent = own ? "" : session?.controller
     ? "Controller: " + session.controller : signInStateText(session);
   $("details").title = $("details").textContent;
   $("control").hidden = role !== "operator" || !session || lockedOther;
@@ -715,6 +718,11 @@ $("fit").onclick = () => {
   fitDesktop = !fitDesktop;
   panDesktop = false;
   sizeDesktop();
+  if (!fitDesktop && !signInId) {
+    const stage = $("stage");
+    stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
+    if (!control) stage.focus({preventScroll: true});
+  }
 };
 $("pan").onclick = () => {
   panDesktop = !panDesktop;

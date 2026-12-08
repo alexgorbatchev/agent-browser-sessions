@@ -199,7 +199,7 @@ impl Desktop {
             .env("SELKIES_COMMAND_ENABLED", "false")
             .env("SELKIES_FILE_TRANSFERS", "none")
             .env("SELKIES_PRINTING_ENABLED", "false")
-            .env("SELKIES_UI_LAYOUT", "edge")
+            .env("SELKIES_UI_LAYOUT", "wish")
             .env("SELKIES_UI_SHOW_LOGO", "false")
             .env("SELKIES_UI_SHOW_CORE_BUTTONS", "false")
             .env("SELKIES_UI_SIDEBAR_SHOW_APPS", "false")

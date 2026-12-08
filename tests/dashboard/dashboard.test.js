@@ -221,17 +221,21 @@ test("agent watches on mobile via read-only Selkies while operator controls and 
   const viewer = page.frameLocator("#desktop").getByText("Read-only live browser");
   await viewer.waitFor();
   const box = await page.locator("#desktop").boundingBox();
-  assert.deepEqual([box.width, box.height, box.x], [1280, 800, 0]);
+  assert.deepEqual([box.width, box.x], [390, 0]);
   await viewer.click();
   assert.equal(state.commands.length, 0);
   assert.equal(state.takeovers, 0);
   assert.equal(await page.getByRole("button", {name: "Take control"}).count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.getByRole("button", {name: "Pan"}).click();
+  await page.getByRole("button", {name: "Full size"}).click();
+  assert.equal((await page.locator("#desktop").boundingBox()).width, 1280);
+  assert.equal(await page.getByRole("button", {name: "Pan", exact: true}).count(), 0);
+  const left = await page.locator("#stage").evaluate(stage => stage.scrollLeft);
   await page.keyboard.press("ArrowRight");
-  await t.waitFor(async () => assert.ok(await page.locator("#stage").evaluate(stage => stage.scrollLeft > 0)));
+  await t.waitFor(async () => assert.ok(await page.locator("#stage").evaluate(
+    (stage, previousLeft) => stage.scrollLeft > previousLeft, left,
+  )));
   assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "none");
-  await page.getByRole("button", {name: "Pan"}).click();
   await page.getByRole("button", {name: "Fit"}).click();
   assert.equal((await page.locator("#desktop").boundingBox()).width, 390);
   assert.equal(await page.getByRole("button", {name: "Pan"}).count(), 0);
@@ -266,6 +270,14 @@ test("operator creates a profile, explicitly takes, reconnects, and releases con
   const desktop = page.frameLocator('iframe[title="Selkies remote browser"]');
   await desktop.getByText("Remote browser").waitFor();
   assert.equal(state.desktopLoads, 1);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.getByRole("button", {name: "Full size"}).click();
+  await page.getByRole("button", {name: "Pan", exact: true}).click();
+  assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "none");
+  await page.getByRole("button", {name: "Interact", exact: true}).click();
+  assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "auto");
+  assert.ok((await page.locator("#control").boundingBox()).height >= 44);
+  await page.setViewportSize({width: 1280, height: 800});
   await page.getByRole("button", {name: "Reconnect"}).click();
   await t.waitFor(() => assert.equal(state.desktopLoads, 2));
   assert.equal(state.renewals, 1);

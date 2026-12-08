@@ -67,17 +67,17 @@
             <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.7h-2.7"/></svg>
             <span>Reconnect</span>
           </button>
-          <button id="fit" type="button" class="tool" title="Fit the entire desktop in the viewport" aria-pressed="false" aria-controls="stage" hidden>Fit</button>
+          <button id="fit" type="button" class="tool" aria-controls="stage" hidden>Full size</button>
           <button id="pan" type="button" class="tool" title="Scroll the viewport across the full-size desktop" aria-pressed="false" aria-controls="stage" hidden>Pan</button>
           <button id="control" type="button" class="primary btn-icon" hidden>
             <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path id="control-ico" d="M3 2.5l4.2 10.5 1.8-4 4-1.8L3 2.5z"/></svg>
             <span id="control-label"></span>
           </button>
-          <button id="detail-sign-out" type="button" class="tool quiet btn-icon compact" aria-label="Disconnect" title="Disconnect" hidden>
-            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6"/></svg>
-            <span>Disconnect</span>
-          </button>
         </div>
+        <button id="detail-sign-out" type="button" class="tool quiet btn-icon" aria-label="Disconnect" title="Disconnect" hidden>
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6"/></svg>
+          <span>Disconnect</span>
+        </button>
       </header>
       <section id="status-panel" class="status-panel" aria-label="Broker session status" hidden>
         <dl class="status-grid">

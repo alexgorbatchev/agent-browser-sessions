@@ -200,13 +200,14 @@ dialog .actions { justify-content: end; }
   .toolbar {
     flex-wrap: wrap; padding: .3rem .4rem; gap: .28rem .3rem; min-height: 0;
   }
-  .toolbar-identity { flex: 1 1 100%; min-width: 0; gap: .35rem; }
+  .toolbar-identity { flex: 1 1 0; min-width: 0; gap: .35rem; }
   .toolbar h1 { max-width: none; flex: 1 1 auto; min-width: 0; font-size: .88rem; }
-  .toolbar-actions { flex: 1 1 100%; justify-content: flex-start; gap: .22rem; }
+  .toolbar-actions { order: 1; flex: 1 1 100%; justify-content: flex-start; gap: .22rem; }
   .toolbar-actions #control { margin-left: auto; }
-  .toolbar .back, .toolbar button { padding: .18rem .36rem; font-size: .73rem; min-height: 2rem; gap: .22rem; }
-  .toolbar .compact { min-width: 2rem; }
-  .toolbar .compact span { display: none; }
+  .toolbar .back, .toolbar button { padding: .18rem .36rem; font-size: .73rem; min-height: 2.75rem; min-width: 2.75rem; gap: .22rem; }
+  .toolbar .back span, .toolbar .compact span { display: none; }
+  .toolbar .back { justify-content: center; }
+  .toolbar #detail-sign-out .ico { display: none; }
   .toolbar .ico { width: .78rem; height: .78rem; }
   .pill { font-size: .68rem; padding: .15rem .4rem; }
 }
