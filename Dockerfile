@@ -21,7 +21,10 @@ RUN case "$TARGETARCH" in \
         "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-${arch}" \
         -o /usr/local/bin/agent-browser \
     && echo "$digest  /usr/local/bin/agent-browser" | sha256sum -c - \
-    && chmod 0755 /usr/local/bin/agent-browser
+    && chmod 0755 /usr/local/bin/agent-browser \
+    && curl --fail --silent --show-error --location --retry 3 \
+        https://raw.githubusercontent.com/vercel-labs/agent-browser/v0.45.0/LICENSE -o /tmp/agent-browser-license \
+    && echo "014bb31e83d5c2e76aea1cc6e82217346ab41362f32cb355ad0f5c10aa0aeaff  /tmp/agent-browser-license" | sha256sum -c -
 
 FROM rust:1.100-trixie AS build
 WORKDIR /src
@@ -45,6 +48,7 @@ COPY --from=build /src/target/release/agent-browser-sessions-server /usr/local/b
 COPY --from=build /src/target/release/agent-browser-sessions /usr/local/bin/
 COPY --from=selkies /usr/local/bin/selkies /usr/local/bin/
 COPY --from=selkies /usr/local/bin/agent-browser /usr/local/bin/
+COPY --from=selkies /tmp/agent-browser-license /usr/share/doc/agent-browser/LICENSE
 COPY distribution/chromium-policies.json /etc/chromium/policies/managed/sessions.json
 COPY web/ /opt/sessions/web/
 ENV SESSIONS_BIND=0.0.0.0:8080 \

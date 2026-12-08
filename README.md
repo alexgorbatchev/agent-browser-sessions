@@ -123,4 +123,6 @@ For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` an
 
 The server image includes [Selkies 2.3.0](https://github.com/selkies-project/selkies/tree/2.3.0) under the [Mozilla Public License 2.0](https://github.com/selkies-project/selkies/blob/2.3.0/LICENSE).
 
+The server image includes [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/tree/v0.45.0) under the [Apache License 2.0](https://github.com/vercel-labs/agent-browser/blob/v0.45.0/LICENSE) and [Debian's TigerVNC scraping server](https://packages.debian.org/trixie/tigervnc-scraping-server).
+
 The Chromium seccomp profile comes from Playwright v1.65.2. [Apache License 2.0](distribution/LICENSE-playwright) · [Upstream notice](distribution/NOTICE-playwright)
