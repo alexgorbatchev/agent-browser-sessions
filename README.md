@@ -111,7 +111,11 @@ Configure an authenticating reverse proxy for `/sign-in/` on the HTTPS origin. A
 
 ## MCP clients
 
-Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. The tools cover provisioning, status, expiring control leases, browser actions, private sign-in handoff and scheduled login checks. Click and fill require `allow_input`.
+Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. Acquire a session before using `visual_browser_action`. Start with `{"kind":"screenshot"}` and use the returned PNG coordinates for click and scroll. The tool also supports unmodified keys and text. Desktop input requires both `allow_input` and `allow_visual_input`. Visual control needs one open tab. The broker connects to that browser's private VNC socket and exposes the resulting image through MCP.
+
+When a site requests sign-in or human verification, pause with `request_sign_in` and give the operator its private link. If the broker has already paused the session, `get_session` returns the link. The operator controls the same browser in the dashboard. The agent acquires a fresh lease after the operator releases control.
+
+For sites that support programmatic access, an operator can enable `programmatic` when creating a profile through the API or set `{"enabled":true}` with `PUT /api/sessions/ID/programmatic`. Apply the change when no lease is active. `programmatic_browser_action` supports `snapshot` and `click` using an element reference from that lease's snapshot. It uses `agent-browser` and attaches over the broker's loopback interface. The existing page commands and scheduled-check setup remain available under their existing grants.
 
 For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` and connect to `http://127.0.0.1:8081/mcp` with the same scoped bearer token. On a private container network, bind to the container interface with `--listen 0.0.0.0:8081` and add `--host NAME` for the private DNS name clients use. The server image includes the CLI and can run this command in a separate container. Use one bridge and scoped grant per trust boundary. Keep it on the private network or behind an HTTPS proxy. The operator opens sign-in links on the separate dashboard origin.
 

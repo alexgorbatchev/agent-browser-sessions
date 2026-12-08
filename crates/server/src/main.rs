@@ -4,9 +4,11 @@ mod desktop;
 mod egress;
 mod gateway;
 mod handlers;
+mod programmatic;
 mod scheduler;
 mod session;
 mod store;
+mod visual;
 
 use access::{Access, Grant};
 use anyhow::{Context, Result};
@@ -40,6 +42,11 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         .route("/api/sessions/{id}/abandon", post(abandon))
         .route("/api/sessions/{id}/release", post(release))
         .route("/api/sessions/{id}/action", post(action))
+        .route("/api/sessions/{id}/visual", post(visual_action))
+        .route(
+            "/api/sessions/{id}/programmatic",
+            post(programmatic_action).put(set_programmatic),
+        )
         .route("/api/sessions/{id}/thumbnail", get(thumbnail))
         .route("/api/sessions/{id}/watch", get(watch));
     if let Some(gateway) = gateway {

@@ -29,6 +29,8 @@ pub struct Profile {
     pub refresh_seconds: u64,
     #[serde(default)]
     pub ready_selector: String,
+    #[serde(default)]
+    pub programmatic: bool,
 }
 impl Profile {
     pub fn validate(&self) -> Result<()> {
@@ -130,6 +132,9 @@ impl Lease {
     pub fn valid(&self) -> bool {
         Instant::now() < self.until
     }
+    pub fn remaining(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
     pub fn renew(&mut self) {
         self.until = (Instant::now() + Duration::from_secs(90)).min(self.max)
     }
@@ -193,8 +198,12 @@ impl Session {
             self.thumb = None;
         }
         if self.browser.is_none() {
-            let browser =
-                Browser::launch(&dir.join("profiles").join(&self.profile.id), proxy).await?;
+            let browser = Browser::launch_profile(
+                &dir.join("profiles").join(&self.profile.id),
+                proxy,
+                self.profile.programmatic,
+            )
+            .await?;
             if let Err(e) = browser.navigate(&self.profile.url).await {
                 browser.close().await;
                 return Err(e);
@@ -252,6 +261,7 @@ mod tests {
             check_url: None,
             refresh_seconds: 30,
             ready_selector: "main".into(),
+            programmatic: false,
         }
     }
     #[test]

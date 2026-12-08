@@ -22,6 +22,7 @@ pub struct Browser {
     child: Child,
     client: Client,
     endpoint: String,
+    debugger: Option<(SocketAddr, tempfile::TempDir)>,
     pub display: Display,
 }
 
@@ -34,13 +35,26 @@ pub struct Page {
 
 const PAGE_STATE: &str = r#"
     const visible = e => !!e && e.getClientRects().length > 0;
-    const challenge = [...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code]')].some(visible);
+    const challenge = [...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],iframe[src^="https://challenges.cloudflare.com/"]')].some(visible)
+        || !!document.querySelector('script[src^="/cdn-cgi/challenge-platform/"]');
     return {url: document.documentURI.startsWith('chrome-error:') ? document.documentURI : location.href,
             challenge, ready: !arguments[0] || visible(document.querySelector(arguments[0]))};
 "#;
 
 impl Browser {
+    pub async fn visual(&self, action: crate::visual::VisualAction) -> Result<Vec<u8>> {
+        crate::visual::run(&self.display.name, &self.display.authority, action).await
+    }
+
     pub async fn launch(profile: &Path, proxy: SocketAddr) -> Result<Self> {
+        Self::launch_profile(profile, proxy, false).await
+    }
+
+    pub async fn launch_profile(
+        profile: &Path,
+        proxy: SocketAddr,
+        programmatic: bool,
+    ) -> Result<Self> {
         tokio::fs::create_dir_all(profile).await?;
         let profile = tokio::fs::canonicalize(profile).await?;
         let display = Display::start().await?;
@@ -87,7 +101,12 @@ impl Browser {
             sleep(Duration::from_millis(60)).await;
         }
         let args = vec![
-            "--remote-debugging-pipe".to_owned(),
+            if programmatic {
+                "--remote-debugging-port=0"
+            } else {
+                "--remote-debugging-pipe"
+            }
+            .to_owned(),
             "--ozone-platform=x11".into(),
             "--window-position=0,0".into(),
             "--window-size=1280,800".into(),
@@ -125,13 +144,53 @@ impl Browser {
             .ok_or_else(|| {
                 anyhow!("Chromium could not start with its configured profile and sandbox")
             })?;
+        let debugger = if programmatic {
+            let endpoint = reply
+                .pointer("/value/capabilities/goog:chromeOptions/debuggerAddress")
+                .and_then(Value::as_str)
+                .context("Chromium has no debugging endpoint")?;
+            let address: SocketAddr = if let Some(port) = endpoint.strip_prefix("localhost:") {
+                SocketAddr::from(([127, 0, 0, 1], port.parse::<u16>()?))
+            } else {
+                endpoint.parse()?
+            };
+            anyhow::ensure!(address.ip().is_loopback(), "invalid debugging endpoint");
+            Some((address, tempfile::Builder::new().prefix("ab-").tempdir()?))
+        } else {
+            None
+        };
         Ok(Self {
             healthy: AtomicBool::new(true),
             child,
             client,
             endpoint: format!("{endpoint}/session/{id}"),
+            debugger,
             display,
         })
+    }
+
+    pub async fn agent_browser(
+        &self,
+        lease: &str,
+        action: crate::programmatic::Action,
+    ) -> Result<Value> {
+        let (debugger, home) = self
+            .debugger
+            .as_ref()
+            .context("programmatic tools are disabled")?;
+        anyhow::ensure!(
+            self.single_tab().await?,
+            "programmatic tools require one browser tab"
+        );
+        let endpoint = format!("http://{debugger}");
+        crate::programmatic::run(home.path(), &endpoint, lease, action).await
+    }
+
+    pub async fn single_tab(&self) -> Result<bool> {
+        let tabs = self
+            .cmd(Method::GET, "/window/handles", Value::Null)
+            .await?;
+        Ok(tabs.as_array().is_some_and(|tabs| tabs.len() == 1))
     }
     pub fn alive(&mut self) -> bool {
         self.healthy.load(Ordering::Relaxed)
@@ -311,5 +370,36 @@ impl Browser {
             self.cmd(Method::GET, "/screenshot", Value::Null).await?
         };
         Ok(STANDARD.decode(raw.as_str().context("browser frame unavailable")?)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires the packaged Chromium, TigerVNC, agent-browser and Xvfb"]
+    async fn visual_and_programmatic_input_share_a_browser() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let browser = Browser::launch_profile(profile.path(), "127.0.0.1:9".parse()?, true).await?;
+        let result = async {
+            browser.navigate("data:text/html,<input autofocus aria-label=Memo><button onclick=\"document.title='Clicked'\">Apply</button>").await?;
+            browser.visual(crate::visual::VisualAction::Type { text: "hello".into() }).await?;
+            let value = browser.script("return document.querySelector('input').value", json!([])).await?;
+            assert_eq!(value, "hello");
+            let lease = uuid::Uuid::new_v4().to_string();
+            let reply = browser.agent_browser(&lease, crate::programmatic::Action::Snapshot).await?;
+            let snapshot = reply["snapshot"].as_str().context("missing snapshot")?;
+            let button = snapshot.lines().find(|line| line.contains("Apply")).context("missing Apply button")?;
+            let (_, reference) = button.split_once("[ref=").context("missing button reference")?;
+            let (reference, _) = reference.split_once(']').context("invalid button reference")?;
+            let action = crate::programmatic::Action::Click { reference: format!("@{reference}") };
+            assert!(action.validate());
+            browser.agent_browser(&lease, action).await?;
+            assert_eq!(browser.script("return document.title", json!([])).await?, "Clicked");
+            Ok(())
+        }.await;
+        browser.close().await;
+        result
     }
 }

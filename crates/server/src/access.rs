@@ -51,6 +51,7 @@ pub struct Principal {
     pub name: String,
     pub operator: bool,
     pub allow_input: bool,
+    pub allow_visual_input: bool,
     pub allow_provision: bool,
     manage_existing: bool,
     sessions: HashSet<String>,
@@ -62,6 +63,8 @@ pub struct Grant {
     pub token: String,
     #[serde(default)]
     pub allow_input: bool,
+    #[serde(default)]
+    pub allow_visual_input: bool,
     #[serde(default)]
     pub allow_provision: bool,
     #[serde(default)]
@@ -79,6 +82,7 @@ impl Access {
                 name: "operator".into(),
                 token,
                 allow_input: true,
+                allow_visual_input: true,
                 allow_provision: true,
                 manage_existing: true,
                 sessions: HashSet::new(),
@@ -99,6 +103,7 @@ impl Access {
                 name: g.name,
                 operator,
                 allow_input: g.allow_input,
+                allow_visual_input: g.allow_input && g.allow_visual_input,
                 allow_provision: g.allow_provision,
                 manage_existing: g.manage_existing,
                 sessions: g.sessions,

@@ -157,7 +157,9 @@ def run(tmp):
         assert duplicate.returncode and b"another service instance" in duplicate.stderr
         request("/api/sessions", token=None, status=401)
         request("/api/whoami", token="bad", status=401)
-        assert request("/api/whoami", token=READER) == {"name": "reporter", "role": "agent", "allow_input": False}
+        assert request("/api/whoami", token=READER) == {
+            "name": "reporter", "role": "agent", "allow_input": False, "allow_visual_input": False,
+        }
         assert request("/api/whoami", token=EDITOR)["allow_input"]
         request("/api/sessions", PROFILE, READER, status=403)
         request("/api/sessions", {**PROFILE, "url": "https://127.0.0.1"}, status=400)
@@ -175,6 +177,7 @@ def run(tmp):
         request("/api/provision", NEW_PROFILE, None, status=401)
         request("/api/provision", {**NEW_PROFILE, "url": "https://127.0.0.1"}, PROVISIONER, status=400)
         request("/api/provision", {**NEW_PROFILE, "ready_selector": "main"}, PROVISIONER, status=400)
+        request("/api/provision", {**NEW_PROFILE, "programmatic": True}, PROVISIONER, status=400)
         request("/api/provision", {**NEW_PROFILE, "id": "orders"}, PROVISIONER, status=409)
         provisioned = request("/api/provision", NEW_PROFILE, PROVISIONER, status=201)
         assert provisioned["status"] == "needs_sign_in"
@@ -198,6 +201,10 @@ def run(tmp):
         request("/api/sessions/offline/acquire", {}, status=502)
         session("/takeover", {}, READER, status=403)
         lease = session("/acquire", {}, READER)["lease_id"]
+        click = {"kind": "click", "x": 20, "y": 20}
+        session("/visual", click, READER, lease, status=403)
+        session("/programmatic", {"kind": "snapshot"}, READER, lease, status=400)
+        session("/visual", {"kind": "screenshot"}, PROVISIONER, lease, status=404)
         session("/acquire", {}, EDITOR, status=409)
         session("/renew", {}, EDITOR, lease, status=409)
         session("/renew", {}, READER, status=400)
@@ -213,13 +220,17 @@ def run(tmp):
         session("/release", {}, READER, lease)
         session("/renew", {}, READER, lease, status=409)
         lease = session("/acquire", {}, EDITOR)["lease_id"]
+        session("/visual", click, EDITOR, lease, status=403)
         session("/action", {"action": "click", "selector": "a"}, EDITOR, lease)
         session("/action", {"action": "fill", "selector": "#memo", "text": "notes"}, EDITOR, lease)
         session("/action", {"action": "fill", "selector": "#file", "text": "notes"}, EDITOR, lease, status=502)
         human = session("/takeover", {})["lease_id"]
         session("/takeover", {}, status=409)
         session("/action", {"action": "read"}, EDITOR, lease, status=409)
+        session("/visual", click, EDITOR, lease, status=409)
+        session("/programmatic", {"kind": "snapshot"}, EDITOR, lease, status=409)
         assert session("")["status"] == "private"
+        session("/visual", {"kind": "screenshot"}, ADMIN, human, status=423)
         request("/desktop/orders/", status=404)
         request("/desktop/orders/", token=EDITOR, desktop_cookie=lease, status=404)
         request("/desktop/healthy/", desktop_cookie=human, status=404)

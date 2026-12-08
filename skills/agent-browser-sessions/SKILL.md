@@ -4,7 +4,7 @@ description: Use when operating Agent Browser Sessions to manage persistent brow
 author: alexgorbatchev
 metadata:
   created_on: "2026-12-07 14:07"
-  last_modified: "2026-12-08 11:02"
+  last_modified: "2026-12-08 13:58"
   status: current
 ---
 
@@ -17,7 +17,9 @@ Set `BROWSER_SESSIONS_URL` to the service's HTTP(S) base URL (default `http://12
 
 For account setup with a provisioning grant, run `provision ID --label NAME --url URL`. Reuse the ID on retry. When the profile needs sign-in, share its `sign_in_url` and wait for the person to finish in the private browser. Acquire a lease, navigate to a read-only account page on that origin, then use `check-candidates ID` to identify a signed-in control. Run `enable-checks ID URL SELECTOR`. If verification fails, try another relevant candidate. Report success only after the response confirms a 15-minute check interval. If the link is unavailable or no candidate verifies, report that to the user. Release the lease.
 
-MCP clients launch `agent-browser-sessions mcp` with a scoped agent credential, or connect to the deployment's authenticated Streamable HTTP endpoint. Use `read_account_page` for a one-shot read. For work across calls, use `acquire_session`, `browser_action`, `renew_session`, and `release_session`. If authentication is needed during a lease, `request_sign_in` ends the lease and returns the private handoff link. Enable verified scheduled checks with `enable_login_checks` and pause them with `disable_login_checks` when authorized to manage the profile.
+MCP clients launch `agent-browser-sessions mcp` with a scoped agent credential, or connect to the deployment's authenticated Streamable HTTP endpoint. Acquire with `acquire_session`, begin with `visual_browser_action` and `{"kind":"screenshot"}`, and use coordinates from the returned image. Input requires `allow_visual_input` and `allow_input`. If an input call fails, inspect the current frame before deciding whether to repeat it. Use `programmatic_browser_action` for snapshots and element reference clicks on operator-approved profiles. Renew and release with `renew_session` and `release_session`.
+
+If you see a sign-in screen or a human verification prompt, stop input and call `request_sign_in`. If the broker has already fenced the lease, use `get_session` to get the private handoff link. Share it with the operator and acquire a new lease after they return control. For verified checks, use `read_account_page` to find candidates, `enable_login_checks` to verify a candidate and `disable_login_checks` to pause checks when authorized.
 
 Deploy the HTTP bridge with `mcp --listen IP:PORT` and repeat `--host DNS` for each accepted private DNS name.
 

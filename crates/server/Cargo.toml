@@ -1,6 +1,6 @@
 [package]
 name = "agent-browser-sessions-server"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 publish = false
 
@@ -23,6 +23,8 @@ tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["fs","set-header"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+vnc-rs = "0.6.0"
+png = "0.18"
 
 [dev-dependencies]
 tower = {version="0.5",features=["util"]}

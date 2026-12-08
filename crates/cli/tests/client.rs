@@ -541,6 +541,20 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             json!({"ok":true}),
         ),
         (
+            "/api/sessions/orders/visual",
+            Some(json!({"kind":"screenshot"})),
+            true,
+            200,
+            json!({"png":"iVBORw0KGgo="}),
+        ),
+        (
+            "/api/sessions/orders/programmatic",
+            Some(json!({"kind":"snapshot"})),
+            true,
+            200,
+            json!({"snapshot":"- button Apply [ref=e1]"}),
+        ),
+        (
             "/api/sessions/orders/release",
             Some(json!({})),
             true,
@@ -655,6 +669,30 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
         }),
     );
     assert_eq!(filled["structuredContent"]["ok"], true);
+    let image = call(
+        16,
+        "visual_browser_action",
+        json!({
+            "id":"orders","lease_id":"test-lease","action":{"kind":"screenshot"}
+        }),
+    );
+    assert_eq!(
+        image["content"],
+        json!([{
+            "type":"image","mimeType":"image/png","data":"iVBORw0KGgo="
+        }])
+    );
+    let dom = call(
+        17,
+        "programmatic_browser_action",
+        json!({
+            "id":"orders","lease_id":"test-lease","action":{"kind":"snapshot"}
+        }),
+    );
+    assert_eq!(
+        dom["structuredContent"]["snapshot"],
+        "- button Apply [ref=e1]"
+    );
     let released = call(13, "release_session", lease.clone());
     assert_eq!(released["structuredContent"]["ok"], true);
     let acquired = call(14, "acquire_session", session);

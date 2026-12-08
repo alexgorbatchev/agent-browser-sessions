@@ -12,6 +12,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
         "https://github.com/selkies-project/selkies/releases/download/2.3.0/${bundle}.tar.gz" -o /tmp/selkies.tar.gz \
     && echo "$digest  /tmp/selkies.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/selkies.tar.gz -C /usr/local/bin --strip-components=2 "$bundle/bin/selkies"
+RUN case "$TARGETARCH" in \
+        amd64) arch=x64; digest=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087 ;; \
+        arm64) arch=arm64; digest=dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b984960cd224 ;; \
+        *) echo "agent-browser is unavailable for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-${arch}" \
+        -o /usr/local/bin/agent-browser \
+    && echo "$digest  /usr/local/bin/agent-browser" | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/agent-browser
 
 FROM rust:1.100-trixie AS build
 WORKDIR /src
@@ -23,7 +33,7 @@ RUN cargo build --locked --release --workspace
 
 FROM debian:trixie-slim AS browser
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends chromium chromium-driver chromium-sandbox ca-certificates curl fonts-liberation fonts-noto-core fonts-noto-cjk tini xauth xvfb \
+    && apt-get install -y --no-install-recommends chromium chromium-driver chromium-sandbox ca-certificates curl fonts-liberation fonts-noto-core fonts-noto-cjk tigervnc-scraping-server tini xauth xvfb \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 sessions \
     && install -d -m 1777 /tmp/.X11-unix \
@@ -34,6 +44,7 @@ LABEL org.opencontainers.image.documentation="https://github.com/alexgorbatchev/
 COPY --from=build /src/target/release/agent-browser-sessions-server /usr/local/bin/
 COPY --from=build /src/target/release/agent-browser-sessions /usr/local/bin/
 COPY --from=selkies /usr/local/bin/selkies /usr/local/bin/
+COPY --from=selkies /usr/local/bin/agent-browser /usr/local/bin/
 COPY distribution/chromium-policies.json /etc/chromium/policies/managed/sessions.json
 COPY web/ /opt/sessions/web/
 ENV SESSIONS_BIND=0.0.0.0:8080 \

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub async fn who(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Value>> {
     let p = st.access.auth(&h)?;
     Ok(Json(
-        json!({"name":p.name,"role":if p.operator{"operator"}else{"agent"},"allow_input":p.allow_input}),
+        json!({"name":p.name,"role":if p.operator{"operator"}else{"agent"},"allow_input":p.allow_input,"allow_visual_input":p.allow_visual_input}),
     ))
 }
 pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<View>>> {
@@ -57,6 +57,9 @@ pub async fn provision(
 ) -> Result<(StatusCode, Json<Value>)> {
     let p = st.access.auth(&h)?;
     p.require_provision()?;
+    if profile.programmatic {
+        return Err(bad("operator approval required for programmatic tools"));
+    }
     if profile.refresh_seconds != 0
         || !profile.ready_selector.is_empty()
         || profile.check_url.is_some()
@@ -358,16 +361,16 @@ pub async fn action(
     s.thumb = None;
     let selector = s.profile.ready_selector.clone();
     let origin = s.profile.origin();
-    if !human {
-        let b = s.browser.as_ref().ok_or_else(fail)?;
-        let page = b.page(&selector).await?;
-        ensure_page(&st, &mut s, &page).await?;
-    }
     if matches!(cmd, Action::Challenge) {
         s.record.challenge();
         s.lease = None;
         st.save(&s).await?;
         return Ok(Json(json!({"status":"needs_sign_in"})));
+    }
+    if !human {
+        let b = s.browser.as_ref().ok_or_else(fail)?;
+        let page = b.page(&selector).await?;
+        ensure_page(&st, &mut s, &page).await?;
     }
     let b = s.browser.as_ref().ok_or_else(fail)?;
     match cmd {
@@ -405,6 +408,135 @@ pub async fn action(
     }
     Ok(Json(json!({"ok":true})))
 }
+pub async fn visual_action(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(action): Json<crate::visual::VisualAction>,
+) -> Result<Json<Value>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let principal = st.access.auth(&h)?;
+    let mut session = st.get(&h, &id).await?;
+    let lease_id = lease_header(&h)?;
+    if session.lease(&principal.name, lease_id)?.human {
+        return Err(private());
+    }
+    if action.sends_input() && !principal.allow_visual_input {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "this grant permits visual observation only",
+        ));
+    }
+    if !action.validate() {
+        return Err(bad(
+            "visual input is outside the screen or contains unsupported text",
+        ));
+    }
+    let selector = session.profile.ready_selector.clone();
+    let browser = session.browser.as_ref().ok_or_else(fail)?;
+    if !browser.single_tab().await? {
+        return Err(bad("visual control requires a single browser tab"));
+    }
+    let page = browser.page(&selector).await?;
+    ensure_page(&st, &mut session, &page).await?;
+    let remaining = session.lease(&principal.name, lease_id)?.remaining();
+    session.last_used = Instant::now();
+    let browser = session.browser.as_ref().ok_or_else(fail)?;
+    let screenshot = tokio::time::timeout(remaining, browser.visual(action))
+        .await
+        .map_err(|_| crate::access::stale())??;
+    if !browser.single_tab().await? {
+        return Err(bad("visual control requires a single browser tab"));
+    }
+    let page = browser.page(&selector).await?;
+    ensure_page(&st, &mut session, &page).await?;
+    session.lease(&principal.name, lease_id)?;
+    session.thumb = None;
+    Ok(Json(json!({"png": STANDARD.encode(screenshot)})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgrammaticSetting {
+    enabled: bool,
+}
+
+pub async fn set_programmatic(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(setting): Json<ProgrammaticSetting>,
+) -> Result<Json<View>> {
+    st.access.auth(&h)?.require_operator()?;
+    let mut session = st.get(&h, &id).await?;
+    session.expire();
+    if session.lease.is_some() {
+        return Err(busy());
+    }
+    let previous = session.profile.programmatic;
+    if previous != setting.enabled {
+        session.profile.programmatic = setting.enabled;
+        if let Err(error) = st.save(&session).await {
+            session.profile.programmatic = previous;
+            return Err(error);
+        }
+        session.thumb = None;
+        if let Some(browser) = session.browser.take() {
+            browser.close().await;
+        }
+    }
+    Ok(Json(session.view()))
+}
+
+pub async fn programmatic_action(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(action): Json<crate::programmatic::Action>,
+) -> Result<Json<Value>> {
+    let principal = st.access.auth(&h)?;
+    let mut session = st.get(&h, &id).await?;
+    let lease_id = lease_header(&h)?;
+    if session.lease(&principal.name, lease_id)?.human {
+        return Err(private());
+    }
+    if !session.profile.programmatic {
+        return Err(bad("programmatic tools are disabled for this profile"));
+    }
+    if action.sends_input() && !principal.allow_input {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "this grant permits observation only",
+        ));
+    }
+    if !action.validate() {
+        return Err(bad("use an element reference from the current snapshot"));
+    }
+    let selector = session.profile.ready_selector.clone();
+    let page = session
+        .browser
+        .as_ref()
+        .ok_or_else(fail)?
+        .page(&selector)
+        .await?;
+    ensure_page(&st, &mut session, &page).await?;
+    let remaining = session.lease(&principal.name, lease_id)?.remaining();
+    if remaining < crate::programmatic::DEADLINE {
+        return Err(bad("renew the lease before using programmatic tools"));
+    }
+    session.last_used = Instant::now();
+    session.thumb = None;
+    let browser = session.browser.as_ref().ok_or_else(fail)?;
+    let result = tokio::time::timeout(remaining, browser.agent_browser(lease_id, action))
+        .await
+        .map_err(|_| crate::access::stale())?;
+    let page = browser.page(&selector).await?;
+    ensure_page(&st, &mut session, &page).await?;
+    session.lease(&principal.name, lease_id)?;
+    Ok(Json(result?))
+}
+
 pub async fn thumbnail(
     State(st): State<Shared>,
     h: HeaderMap,
