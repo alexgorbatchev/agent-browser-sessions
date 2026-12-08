@@ -19,7 +19,7 @@ const frames = new Map();
 const selected = () => location.hash.match(/^#\/sessions\/([a-zA-Z0-9_-]+)$/)?.[1];
 const base = id => "/api/sessions/" + encodeURIComponent(id);
 const label = state => names[state] ?? "Unknown";
-const masked = state => state === "private" || state === "needs_sign_in";
+const masked = state => state === "private" || (state === "needs_sign_in" && role !== "operator");
 
 function message(id, text = "") {
   $(id).textContent = text;

@@ -283,7 +283,8 @@ async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Resp
     let human = s.lease.as_ref().is_some_and(|l| l.human);
     let controller =
         human && !small && p.operator && s.lease(&p.name, lease_header(h).unwrap_or("")).is_ok();
-    if (s.record.needs_sign_in || human) && !controller {
+    let sign_in_preview = s.record.needs_sign_in && !human;
+    if (human && !controller) || (sign_in_preview && !p.operator) {
         return Err(private());
     }
     if small
@@ -295,16 +296,19 @@ async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Resp
             now().saturating_sub(at.elapsed().as_secs()),
         ));
     }
+    if sign_in_preview {
+        s.open(&st.dir, st.proxy).await?;
+    }
     let Some(b) = s.browser.as_ref() else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
-    if !controller {
+    if !controller && !sign_in_preview {
         let page = b.page(&s.profile.ready_selector).await?;
         ensure_page(st, &mut s, &page).await?;
     }
     let b = s.browser.as_ref().ok_or_else(fail)?;
     let bytes = Bytes::from(b.screenshot(small).await?);
-    if !controller {
+    if !controller && !sign_in_preview {
         let page = b.page(&s.profile.ready_selector).await?;
         ensure_page(st, &mut s, &page).await?;
     }

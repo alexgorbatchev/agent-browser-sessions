@@ -211,7 +211,10 @@ def run(tmp):
         lease = session("/acquire", {}, READER)["lease_id"]
         session("/action", {"action": "challenge"}, READER, lease)
         session("/acquire", {}, READER, status=423)
-        session("/watch", token=READER, status=423)
+        for path in ("/thumbnail", "/watch"):
+            session(path)
+            session(path, token=READER, status=423)
+            session(path, token=None, status=401)
         eventually(lambda: {e["session_id"] for e in hook.events} == {"orders", "needs-login"})
         assert len(hook.events) == 2
         assert request("/api/sessions/healthy")["last_synced"]
@@ -220,7 +223,9 @@ def run(tmp):
         assert session("")["last_synced"]
     with running(env):
         assert session("")["status"] == "needs_sign_in"
-        session("/watch", status=423)
+        session("/thumbnail")
+        session("/watch")
+        assert session("")["status"] == "needs_sign_in"
         human = session("/takeover", {})["lease_id"]
         assert session("/abandon", {}, lease=human)["status"] == "needs_sign_in"
         session("/release", {}, lease=human, status=409)
@@ -229,6 +234,9 @@ def run(tmp):
         lease = session("/acquire", {}, READER)["lease_id"]
         session("/action", {"action": "navigate", "url": "https://example.org/signed-out"}, READER, lease, status=423)
         assert session("")["status"] == "needs_sign_in"
+        session("/thumbnail")
+        session("/watch")
+        session("/watch", token=EDITOR, status=423)
         stuck = request("/api/sessions/needs-login/takeover", {})["lease_id"]
         request("/api/sessions/needs-login/release", {}, lease=stuck, status=423)
         assert request("/api/sessions/needs-login")["status"] == "private"

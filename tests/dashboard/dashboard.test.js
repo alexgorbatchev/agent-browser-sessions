@@ -74,7 +74,7 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
     if (!session) return route.fulfill({status: 404, json: {}});
     if (op === "thumbnail" || op === "watch") {
       (op === "thumbnail" ? state.thumbnails : state.watched).push(id);
-      if (session.status === "private" && request.headers()["x-session-lease"] !== state.lease)
+      if (session.status === "private" || (session.status === "needs_sign_in" && role !== "operator"))
         return route.fulfill({status: 423});
       return session.status === "idle" ? route.fulfill({status: 204}) : route.fulfill({
         contentType: "image/png", headers: {"X-Frame-Captured-At": String(Math.floor(Date.now() / 1000))}, body: frame,
@@ -111,14 +111,18 @@ const profiles = [
   {id: "protected", label: "Private account", status: "needs_sign_in", controller: null},
 ];
 
-test("connects, handles errors, filters profiles and suppresses private thumbnails", async t => {
+test("operator previews a session awaiting sign-in and loses previews during private control", async t => {
   const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await connect("wrong");
   await page.getByText("Invalid access token.").waitFor();
   await connect();
-  await page.locator(".preview img").waitFor();
-  assert.equal(await page.locator(".card h2").first().textContent(), "Private account");
-  assert.ok(!state.thumbnails.includes("protected"));
+  const signIn = page.getByRole("link").filter({hasText: "Private account"});
+  await signIn.locator("img").waitFor();
+  assert.ok(state.thumbnails.includes("protected"));
+  await signIn.click();
+  await page.getByAltText("Browser viewport").waitFor();
+  assert.ok(state.watched.includes("protected"));
+  await page.getByRole("link", {name: "All sessions"}).click();
   await page.getByRole("searchbox").fill("unknown");
   await page.getByText("No matching sessions.").waitFor();
   await page.getByRole("searchbox").fill("Active");
@@ -144,6 +148,10 @@ test("agent watches on mobile while operator controls remain unavailable", async
   await page.getByRole("link", {name: "All sessions"}).click();
   await page.getByRole("heading", {name: "Active account"}).waitFor();
   assert.equal(await page.getByRole("button", {name: "New session"}).count(), 0);
+  await page.getByRole("link").filter({hasText: "Private account"}).click();
+  await page.getByText("Preview hidden during sign-in or private control.").waitFor();
+  assert.ok(!state.thumbnails.includes("protected"));
+  assert.ok(!state.watched.includes("protected"));
 });
 
 test("operator creates a profile and explicitly takes and releases control", async t => {
@@ -186,12 +194,13 @@ test("operator creates a profile and explicitly takes and releases control", asy
 test("recovers previews after a service interruption and disconnects a revoked account", async t => {
   const {page, connect, state} = await fixture(t, {initial: profiles});
   await connect();
-  await page.locator(".card img").waitFor();
+  const activePreview = page.getByRole("link").filter({hasText: "Active account"}).locator("img");
+  await activePreview.waitFor();
   state.badList = true;
   await page.getByText("Try again later").waitFor();
   assert.equal(await page.locator(".card img").count(), 0);
   state.badList = false;
-  await page.locator(".card img").waitFor();
+  await activePreview.waitFor();
   assert.equal(await page.getByText("Try again later").count(), 0);
   state.revoked = true;
   await page.getByRole("heading", {name: "Connect"}).waitFor();
