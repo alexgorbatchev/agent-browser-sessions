@@ -10,12 +10,14 @@ let token = "";
 let role = "";
 let sessions = [];
 let control = null;
+let watch = null;
+let expiredControl = null;
 let revision = 0;
 let updating = false;
-let framePending = false;
+let watchPending = false;
 let listError = "";
 let startSignIn = !!signInId;
-let frameTimer, listTimer, renewalTimer;
+let listTimer, renewalTimer, watchRenewalTimer;
 const cardViews = new Map();
 const frames = new Map();
 
@@ -23,6 +25,9 @@ const selected = () => signInId ?? location.hash.match(/^#\/sessions\/([a-zA-Z0-
 const base = id => "/api/sessions/" + encodeURIComponent(id);
 const label = state => names[state] ?? "Unknown";
 const masked = state => state === "private" || (state === "needs_sign_in" && role !== "operator");
+const browserRunning = session => session?.browser_running ?? (session?.status !== "idle");
+const canWatch = session => !!session && !masked(session.status) &&
+  (browserRunning(session) || (session.status === "needs_sign_in" && role === "operator"));
 
 function readTab() {
   try {
@@ -42,6 +47,69 @@ function saveTab() {
 function message(id, text = "") {
   $(id).textContent = text;
   $(id).hidden = !text;
+}
+
+function dateText(timestamp) {
+  return timestamp ? new Date(timestamp * 1000).toLocaleString() : "";
+}
+
+function formatInterval(seconds) {
+  return seconds % 60 === 0 ? (seconds / 60) + "m" : seconds + "s";
+}
+
+function signInStateText(session) {
+  if (!session) return "Unavailable";
+  if (session.sign_in_state === "needs_sign_in" || session.status === "needs_sign_in") return "Sign-in required";
+  if (session.sign_in_state === "verified") return "Verified";
+  if (session.sign_in_state === "pending_verification") return "Verification pending";
+  return "No validated check";
+}
+
+function checkStateText(session) {
+  if (!session) return "Unavailable";
+  if (session.check_state === "active") return "Active (every " + formatInterval(session.refresh_seconds) + ")";
+  if (session.check_state === "paused_for_control") return "Paused (control active)";
+  if (session.check_state === "paused_for_sign_in") return "Paused (sign-in required)";
+  if (session.check_state === "paused") return "Paused";
+  if (session.refresh_seconds > 0) return "Active (every " + formatInterval(session.refresh_seconds) + ")";
+  return session.ready_selector ? "Paused" : "Unconfigured";
+}
+
+function lastCheckText(session) {
+  if (!session) return "—";
+  const resultNames = {
+    verified: "Verified",
+    unverified_selector: "Selector matched (unverified)",
+    handoff_unverified: "Handed back (no validated check)",
+    needs_sign_in: "Sign-in required",
+    failed: "Check failed",
+  };
+  const result = resultNames[session.last_check_result] ??
+    (session.last_synced ? "Synced" : session.last_checked ? "Checked" : "Not checked yet");
+  return session.last_checked ? result + " · " + dateText(session.last_checked) : result;
+}
+
+function browserStateText(session) {
+  if (!session) return "Unavailable";
+  if (session.status === "private") return "Locked in private control" + (session.controller ? " (" + session.controller + ")" : "");
+  if (session.status === "error") return "Check failed" + (browserRunning(session) ? " · Browser running" : "");
+  if (session.status === "active") return "Active" + (session.controller ? " · " + session.controller : "");
+  return browserRunning(session) ? "Browser running" : "Idle · No active browser";
+}
+
+function cardCheckHint(session) {
+  if (session.check_state === "active" || (session.refresh_seconds > 0 && !session.check_state)) {
+    return "Checks " + formatInterval(session.refresh_seconds);
+  }
+  if (session.check_state === "paused" || session.check_state === "paused_for_control" || session.check_state === "paused_for_sign_in") {
+    return "Checks paused";
+  }
+  return "No check";
+}
+
+function siteHost(session) {
+  if (!session?.url) return "";
+  try { return new URL(session.url).hostname; } catch { return ""; }
 }
 
 async function request(path, {method = "GET", body, lease, image = false, keepalive = false} = {}) {
@@ -85,15 +153,35 @@ function displayFrame(container, snapshot, alt) {
   frames.set(container, {img, url, captured: snapshot.captured});
 }
 
+function hideDesktop() {
+  $("desktop").hidden = true;
+  $("desktop").removeAttribute("src");
+}
+
+function loadDesktop(url, force = false) {
+  const frame = $("desktop");
+  if (!force && frame.getAttribute("src") === url && !frame.hidden) return;
+  if (force) frame.removeAttribute("src");
+  frame.hidden = false;
+  if (force) queueMicrotask(() => { if (!frame.hidden) frame.src = url; });
+  else frame.src = url;
+}
+
+function stopWatch() {
+  clearInterval(watchRenewalTimer);
+  if (!watch) return;
+  watch = null;
+  if (!control) hideDesktop();
+}
+
 function revokeUI() {
   clearInterval(renewalTimer);
+  stopWatch();
   if (control) {
     control = null;
     saveTab();
   }
-  clearFrame($("stage"));
-  $("desktop").hidden = true;
-  $("desktop").removeAttribute("src");
+  hideDesktop();
 }
 
 function abandon() {
@@ -103,10 +191,18 @@ function abandon() {
   return request(base(lease.id) + "/abandon", {method: "POST", body: {}, lease: lease.key, keepalive: true});
 }
 
+function setStatusPanel(open) {
+  $("status-panel").hidden = !open;
+  $("status-toggle").setAttribute("aria-expanded", String(open));
+}
+
 function signedOut({forget = true} = {}) {
   revision++;
   stopPolling();
   revokeUI();
+  expiredControl = null;
+  setStatusPanel(false);
+  document.body.classList.remove("viewer-mode");
   for (const container of [...frames.keys()]) clearFrame(container);
   cardViews.clear();
   $("cards").replaceChildren();
@@ -125,14 +221,20 @@ function signedOut({forget = true} = {}) {
 
 function showControl(lease) {
   const {id, key} = lease;
+  stopWatch();
+  expiredControl = null;
   control = lease;
   saveTab();
-  $("desktop").src = "/desktop/" + encodeURIComponent(id) + "/";
+  loadDesktop("/desktop/" + encodeURIComponent(id) + "/");
+  clearInterval(renewalTimer);
   renewalTimer = setInterval(async () => {
     if (document.hidden) return;
     try { await request(base(id) + "/renew", {method: "POST", body: {}, lease: key}); }
     catch (error) {
       if (control !== lease) return;
+      if ([403, 404, 409].includes(error.status)) {
+        expiredControl = {id, reason: "Private control expired or ended. Take control again to continue."};
+      }
       revokeUI();
       report(error);
       void update();
@@ -147,19 +249,14 @@ function report(error) {
 }
 
 function stopPolling() {
-  clearInterval(frameTimer);
   clearInterval(listTimer);
+  clearInterval(watchRenewalTimer);
 }
 
 function startPolling() {
-  stopPolling();
+  clearInterval(listTimer);
   if (document.hidden || !role) return;
   listTimer = setInterval(update, 1000);
-  if (selected()) frameTimer = setInterval(refreshDetailFrame, 300);
-}
-
-function dateText(timestamp) {
-  return timestamp ? new Date(timestamp * 1000).toLocaleString() : "";
 }
 
 function renderCard(session) {
@@ -172,6 +269,7 @@ function renderCard(session) {
   }
   view.card.dataset.state = session.status;
   view.card.querySelector(".status").textContent = label(session.status);
+  view.card.querySelector(".card-check").textContent = cardCheckHint(session);
   view.card.querySelector("h2").textContent = session.label;
   view.card.querySelector("p").textContent = session.controller || session.id;
   if (session.status !== view.state) {
@@ -179,8 +277,11 @@ function renderCard(session) {
     view.state = session.status;
   }
   if (masked(session.status)) clearFrame(view.preview);
-  view.preview.querySelector("span").textContent = masked(session.status) ? "Preview hidden"
-    : session.status === "idle" ? "No active browser" : "Waiting for preview";
+  view.preview.querySelector("span").textContent = session.status === "private" ? "Locked in private control"
+    : masked(session.status) ? "Sign-in required · Preview hidden"
+    : session.status === "idle" ? "No active browser"
+    : session.status === "error" ? "Check failed · Waiting for preview"
+    : "Waiting for preview";
   const capture = frames.get(view.preview)?.captured;
   const time = view.preview.querySelector("time");
   time.hidden = !(capture && session.status === "idle");
@@ -230,69 +331,270 @@ async function thumbnail(session, view) {
   } finally { view.pending = false; }
 }
 
+function updateStatusPanel(session) {
+  $("stat-browser").textContent = browserStateText(session);
+  $("stat-signin").textContent = signInStateText(session);
+  $("stat-checks").textContent = checkStateText(session);
+  $("stat-last").textContent = lastCheckText(session);
+  const host = siteHost(session);
+  $("stat-site").textContent = host;
+  $("stat-site-row").hidden = !host;
+}
+
+function renderStageEmpty({title = "", text = "", meta = "", actions = []} = {}) {
+  const show = Boolean(title || text || meta || actions.length);
+  $("stage-empty").hidden = !show;
+  message("stage-title", title);
+  message("stage-message", text);
+  message("stage-meta", meta);
+  const container = $("stage-actions");
+  container.replaceChildren();
+  for (const item of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = item.primary ? "primary" : "tool";
+    button.textContent = item.label;
+    button.onclick = item.onClick;
+    container.append(button);
+  }
+  container.hidden = !actions.length;
+}
+
+function setModePill(text, mode) {
+  $("mode").textContent = text;
+  $("mode").hidden = !text;
+  $("mode").dataset.mode = mode;
+}
+
+function setControlButton(text, done = false) {
+  $("control-label").textContent = text;
+  $("control-ico").setAttribute("d", done
+    ? "M3.5 8.5l3 3 6-6.5"
+    : "M3 2.5l4.2 10.5 1.8-4 4-1.8L3 2.5z");
+}
+
 function detail(session) {
-  $("name").textContent = session?.label ?? selected();
-  document.title = $("name").textContent + " · Browser sessions";
-  const own = control?.id === session?.id && !!control;
+  const id = selected();
+  const title = session?.label ?? id;
+  $("name").textContent = title;
+  $("name").title = title;
+  document.title = title + " · Browser sessions";
+  updateStatusPanel(session);
+  $("detail-sign-out").hidden = !!signInId;
+  const own = !!control && control.id === session?.id;
+  const expired = !own && !!expiredControl && expiredControl.id === id;
   if (signInId) {
-    renderSignIn(session, own);
+    renderSignIn(session, own, expired);
     return;
   }
-  const protectedFrame = !session || masked(session.status);
-  if (own || protectedFrame) clearFrame($("stage"));
-  $("desktop").hidden = !own;
-  $("details").textContent = session ? [!own && label(session.status), session.controller,
-    session.last_checked && "Checked " + dateText(session.last_checked)].filter(Boolean).join(" · ") : "";
-  $("control").hidden = role !== "operator" || !session || (!own && session.status === "private");
-  $("control").textContent = own ? "Release control" : "Take control";
-  $("control").title = !own && session?.status === "active" ? "End the current agent lease and enter private control" : "";
-  $("mode").textContent = !session ? "" : own ? "Private control · Other viewers cannot watch."
-    : "Watch only";
-  const fallback = !session ? "Session unavailable." : protectedFrame ? "Preview hidden during sign-in or private control."
-    : session.status === "idle" ? "No active browser." : "Waiting for the browser…";
-  message("stage-message", own || frames.has($("stage")) ? "" : fallback);
-}
-
-function renderSignIn(session, own) {
-  const pending = session?.status === "needs_sign_in";
-  $("desktop").hidden = !own;
-  const site = session?.url ? new URL(session.url).hostname : "";
-  $("details").textContent = site;
-  $("mode").textContent = own ? "Use the browser below to sign in." : "";
-  $("control").hidden = !own && !pending;
-  $("control").textContent = own ? "Done signing in" : "Open sign-in";
-  const messageText = !session ? "Session unavailable." : pending ? "Opening private browser…"
-    : session.status === "private" ? "Sign-in is open in another tab."
-    : session.status === "error" ? "The browser hit an error. Tell the agent and close this tab."
-    : "Sign-in handoff complete. You can close this tab.";
-  message("stage-message", own ? "" : messageText);
-  if (startSignIn && pending && document.visibilityState === "visible" && !document.prerendering) {
-    startSignIn = false;
-    queueMicrotask(() => $("control").click());
+  const lockedOther = !own && session?.status === "private";
+  const hiddenForRole = !session || masked(session.status);
+  const streamingWatch = !own && !expired && !hiddenForRole && watch?.id === session?.id;
+  if (own) {
+    loadDesktop("/desktop/" + encodeURIComponent(session.id) + "/");
+  } else if (expired || hiddenForRole || !canWatch(session)) {
+    stopWatch();
+    hideDesktop();
+  } else if (!streamingWatch) {
+    void ensureWatch(session);
   }
+  const summaryParts = session ? [
+    signInStateText(session),
+    "Checks: " + checkStateText(session),
+    session.controller && !own ? "Controller: " + session.controller : "",
+  ].filter(Boolean) : [];
+  $("details").textContent = summaryParts.join(" · ");
+  $("control").hidden = role !== "operator" || !session || lockedOther;
+  setControlButton(own ? "Release control" : expired ? "Resume control" : "Take control", own);
+  $("control").title = !own && session?.status === "active"
+    ? "End the current agent lease and enter private control" : "";
+  $("reconnect").hidden = !(own || streamingWatch);
+  if (!session) {
+    setModePill("Unavailable", "locked");
+    renderStageEmpty({title: "Session unavailable", text: "This session could not be loaded."});
+    return;
+  }
+  if (own) {
+    setModePill("Private control", "private");
+    renderStageEmpty();
+    return;
+  }
+  if (expired) {
+    setModePill("Control expired", "expired");
+    const actions = [];
+    if (role === "operator" && !lockedOther) {
+      actions.push({label: "Take control", primary: true, onClick: () => $("control").click()});
+    }
+    if (canWatch(session)) {
+      actions.push({label: "Watch live", onClick: () => {
+        expiredControl = null;
+        message("notice");
+        detail(sessions.find(s => s.id === selected()));
+      }});
+    }
+    renderStageEmpty({
+      title: "Private control expired",
+      text: expiredControl.reason,
+      meta: [browserStateText(session), "Sign-in: " + signInStateText(session), "Checks: " + checkStateText(session)].join(" · "),
+      actions,
+    });
+    return;
+  }
+  if (lockedOther) {
+    setModePill("Locked", "locked");
+    renderStageEmpty({
+      title: "Private control active",
+      text: "Another operator controls this browser. Live preview is hidden until control is released.",
+      meta: [browserStateText(session), "Checks: " + checkStateText(session)].join(" · "),
+    });
+    return;
+  }
+  if (hiddenForRole) {
+    setModePill("Sign-in required", "locked");
+    renderStageEmpty({
+      title: "Preview hidden",
+      text: "This session requires operator sign-in. Non-operator viewers cannot view or control it.",
+      meta: "Checks: " + checkStateText(session),
+    });
+    return;
+  }
+  setModePill("Watching", "watch");
+  if (streamingWatch) {
+    renderStageEmpty();
+    return;
+  }
+  if (!canWatch(session)) {
+    renderStageEmpty({
+      title: "No active browser",
+      text: role === "operator"
+        ? "This profile is idle. Take control to open the browser, or wait for an agent lease."
+        : "This profile is idle with no active browser.",
+      meta: ["Sign-in: " + signInStateText(session), "Checks: " + checkStateText(session), "Last check: " + lastCheckText(session)].join(" · "),
+      actions: role === "operator" ? [{label: "Take control", primary: true, onClick: () => $("control").click()}] : [],
+    });
+    return;
+  }
+  renderStageEmpty({text: "Connecting live viewer…"});
 }
 
-async function refreshDetailFrame() {
-  if (signInId) return;
-  const id = selected();
-  const session = sessions.find(s => s.id === id);
-  if (!session || framePending || document.hidden || control?.id === id || masked(session.status)) return;
+function renderSignIn(session, own, expired) {
+  const pending = session?.status === "needs_sign_in";
+  const host = siteHost(session);
+  $("details").textContent = [host, signInStateText(session), "Checks: " + checkStateText(session)]
+    .filter(Boolean).join(" · ");
+  $("control").hidden = !own && !pending;
+  setControlButton(own ? "Done signing in" : "Open sign-in", own);
+  $("reconnect").hidden = !own;
+  if (own) {
+    loadDesktop("/desktop/" + encodeURIComponent(session.id) + "/");
+    setModePill("Private sign-in", "private");
+    renderStageEmpty();
+    return;
+  }
+  hideDesktop();
+  if (!session) {
+    setModePill("Unavailable", "locked");
+    renderStageEmpty({title: "Session unavailable", text: "This sign-in session could not be loaded."});
+    return;
+  }
+  if (expired) {
+    setModePill("Control expired", "expired");
+    renderStageEmpty({
+      title: "Private control expired",
+      text: expiredControl.reason,
+      meta: [signInStateText(session), "Checks: " + checkStateText(session)].join(" · "),
+      actions: pending ? [{label: "Open sign-in", primary: true, onClick: () => $("control").click()}] : [],
+    });
+    return;
+  }
+  if (pending) {
+    setModePill("Sign-in required", "private");
+    renderStageEmpty({
+      title: "Sign-in required",
+      text: startSignIn ? "Opening private browser…" : "Open the private browser to complete sign-in.",
+      meta: [host, "Checks: " + checkStateText(session)].filter(Boolean).join(" · "),
+      actions: startSignIn ? [] : [{label: "Open sign-in", primary: true, onClick: () => $("control").click()}],
+    });
+    if (startSignIn && document.visibilityState === "visible" && !document.prerendering) {
+      startSignIn = false;
+      queueMicrotask(() => $("control").click());
+    }
+    return;
+  }
+  if (session.status === "private") {
+    setModePill("Locked", "locked");
+    renderStageEmpty({
+      title: "Sign-in is open in another tab",
+      text: "Only the active operator tab can see or control the private browser.",
+    });
+    return;
+  }
+  if (session.status === "error") {
+    setModePill("Check failed", "expired");
+    renderStageEmpty({
+      title: "Check failed",
+      text: "The browser hit an error. Tell the agent and close this tab.",
+      meta: "Last check: " + lastCheckText(session),
+    });
+    return;
+  }
+  setModePill("Handed back", "handoff");
+  const verified = session.sign_in_state === "verified";
+  const pendingVerify = session.sign_in_state === "pending_verification";
+  renderStageEmpty({
+    title: verified ? "Sign-in verified"
+      : pendingVerify ? "Control handed back · Verification pending"
+      : "Control handed back · No validated check",
+    text: verified
+      ? "Control has been returned and the broker verified sign-in. You can close this tab."
+      : pendingVerify
+      ? "Control has been returned, and broker sign-in verification is still pending."
+      : "Control has been returned. The broker has no validated sign-in check configured for this profile yet.",
+    meta: ["Sign-in: " + signInStateText(session), "Checks: " + checkStateText(session), "Last check: " + lastCheckText(session)].join(" · "),
+  });
+}
+
+async function ensureWatch(session, force = false) {
+  const id = session.id;
+  if (watchPending || document.hidden || control?.id === id || expiredControl?.id === id) return;
   const stamp = revision;
-  framePending = true;
+  watchPending = true;
   try {
-    const blob = await request(base(id) + "/watch", {image: true});
-    if (stamp !== revision || selected() !== id || !role) return;
-    const latest = sessions.find(s => s.id === id);
-    if (!latest || control?.id === id || masked(latest.status)) return;
-    if (blob) displayFrame($("stage"), blob, "Browser viewport");
-    else clearFrame($("stage"));
-    detail(latest);
+    const result = await request(base(id) + "/watch-desktop", {method: "POST", body: {}});
+    if (stamp !== revision || selected() !== id || !role || control?.id === id) return;
+    if (!result) {
+      stopWatch();
+      hideDesktop();
+      detail(sessions.find(s => s.id === id));
+      return;
+    }
+    const url = result.url || ("/watch/" + encodeURIComponent(id) + "/");
+    watch = {id, url};
+    loadDesktop(url, force);
+    clearInterval(watchRenewalTimer);
+    watchRenewalTimer = setInterval(async () => {
+      if (document.hidden || !watch || watch.id !== id || control?.id === id) return;
+      try {
+        const renewed = await request(base(id) + "/watch-desktop", {method: "POST", body: {}});
+        if (!renewed && watch?.id === id) {
+          stopWatch();
+          detail(sessions.find(s => s.id === id));
+        }
+      } catch (error) {
+        if (watch?.id !== id) return;
+        stopWatch();
+        if (error.status === 401) report(error);
+        else void update();
+      }
+    }, 20000);
+    detail(sessions.find(s => s.id === id));
   } catch (error) {
     if (stamp !== revision) return;
-    clearFrame($("stage"));
+    stopWatch();
     if (error.status === 401) report(error);
-    else message("stage-message", "Browser preview unavailable.");
-  } finally { framePending = false; }
+    else if (error.status === 423) void update();
+    else renderStageEmpty({title: "Viewer unavailable", text: error.message});
+  } finally { watchPending = false; }
 }
 
 async function update() {
@@ -322,16 +624,20 @@ function route() {
   revision++;
   for (const container of [...frames.keys()]) clearFrame(container);
   for (const view of cardViews.values()) view.sampled = false;
+  stopWatch();
   if (control && control.id !== selected()) void abandon().catch(report);
+  if (expiredControl && expiredControl.id !== selected()) expiredControl = null;
   if (!role) return;
-  $("overview").hidden = !!selected();
-  $("detail").hidden = !selected();
+  const inDetail = !!selected();
+  document.body.classList.toggle("viewer-mode", inDetail);
+  $("overview").hidden = inDetail;
+  $("detail").hidden = !inDetail;
+  if (!inDetail) setStatusPanel(false);
   document.title = "Browser sessions";
-  if (selected()) detail(sessions.find(s => s.id === selected()));
+  if (inDetail) detail(sessions.find(s => s.id === selected()));
   else overview();
   startPolling();
   void update();
-  void refreshDetailFrame();
 }
 
 async function connect(credential, saved = {}) {
@@ -347,6 +653,8 @@ async function connect(credential, saved = {}) {
         restore = lease.id === selected();
       } catch (error) {
         if (![403, 404, 409].includes(error.status)) throw error;
+        startSignIn = false;
+        expiredControl = {id: lease.id, reason: "Private control is no longer available."};
         notice = "Private control is no longer available.";
       }
     }
@@ -364,6 +672,12 @@ async function connect(credential, saved = {}) {
   }
 }
 
+function disconnect() {
+  void abandon().catch(() => {});
+  signedOut();
+  message("notice");
+}
+
 $("connect").addEventListener("submit", async event => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector("button");
@@ -373,10 +687,30 @@ $("connect").addEventListener("submit", async event => {
   try { await connect(credential); }
   finally { submit.disabled = false; }
 });
-$("sign-out").onclick = () => {
-  void abandon().catch(() => {});
-  signedOut();
-  message("notice");
+$("sign-out").onclick = disconnect;
+$("detail-sign-out").onclick = disconnect;
+$("status-toggle").onclick = () => setStatusPanel($("status-panel").hidden);
+$("reconnect").onclick = async () => {
+  const id = selected();
+  if (!id || $("reconnect").disabled) return;
+  $("reconnect").disabled = true;
+  try {
+    message("notice");
+    if (control?.id === id) {
+      await request(base(id) + "/renew", {method: "POST", body: {}, lease: control.key});
+      loadDesktop("/desktop/" + encodeURIComponent(id) + "/", true);
+    } else {
+      const session = sessions.find(s => s.id === id);
+      if (session && canWatch(session)) await ensureWatch(session, true);
+    }
+  } catch (error) {
+    if (control?.id === id && [403, 404, 409].includes(error.status)) {
+      expiredControl = {id, reason: "Private control expired or ended. Take control again to continue."};
+      revokeUI();
+      void update();
+    }
+    report(error);
+  } finally { $("reconnect").disabled = false; }
 };
 $("filter").oninput = () => {
   saveTab();
@@ -417,16 +751,16 @@ $("control").onclick = async () => {
     }
     await update();
     detail(sessions.find(s => s.id === selected()));
-    void refreshDetailFrame();
   } catch (error) {
     if (control?.id === id && ![401, 403, 409].includes(error.status)) {
-      $("desktop").src = "/desktop/" + encodeURIComponent(id) + "/";
+      loadDesktop("/desktop/" + encodeURIComponent(id) + "/", true);
     }
     if (control?.id === id && error.status === 423) {
       message("notice", "The signed-in page is not ready. Finish signing in and check the configured selector.");
       return;
     }
     if (control?.id === id && [403, 409].includes(error.status)) {
+      expiredControl = {id, reason: "Private control expired or ended. Take control again to continue."};
       revokeUI();
       void update();
     }

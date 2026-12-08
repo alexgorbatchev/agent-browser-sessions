@@ -9,6 +9,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, Version, header},
     response::Response,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper_util::rt::TokioIo;
 use rustix::process::{Pid, Signal, kill_process};
 use std::{
@@ -29,6 +30,7 @@ use tokio::{
 use uuid::Uuid;
 
 const COOKIE: &str = "sessions_desktop";
+const WATCH_COOKIE: &str = "sessions_watch";
 const STARTUP: Duration = Duration::from_secs(5);
 
 /// Chromium keeps this display for its whole lifetime. Only a human lease can
@@ -140,17 +142,31 @@ async fn authorize_display(path: &Path, name: &str, cookie: &str) -> anyhow::Res
 pub struct Desktop {
     child: Child,
     socket: PathBuf,
+    auth: Option<HeaderValue>,
     _directory: TempDir,
 }
 
 impl Desktop {
     fn start(display: &Display, id: &str) -> anyhow::Result<Self> {
+        Self::spawn(display, id, false)
+    }
+
+    fn start_watch(display: &Display, id: &str) -> anyhow::Result<Self> {
+        Self::spawn(display, id, true)
+    }
+
+    fn spawn(display: &Display, id: &str, read_only: bool) -> anyhow::Result<Self> {
         let directory = tempfile::Builder::new()
-            .prefix("sessions-view-")
+            .prefix(if read_only {
+                "sessions-watch-"
+            } else {
+                "sessions-view-"
+            })
             .tempdir()?;
         let socket = directory.path().join("stream");
         let binary = std::env::var_os("SESSIONS_SELKIES").unwrap_or_else(|| "selkies".into());
-        let child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             // An explicit server argument attaches to the existing display.
             .arg("--enable-https=false")
             .env_clear()
@@ -159,12 +175,18 @@ impl Desktop {
             .env("DISPLAY", &display.name)
             .env("XAUTHORITY", &display.authority)
             .env("SELKIES_UNIX_SOCKET", &socket)
-            // The private socket is reachable only through the lease-authenticated proxy.
-            .env("SELKIES_ENABLE_BASIC_AUTH", "false")
-            .env("SELKIES_SUBFOLDER", format!("/desktop/{id}"))
+            .env(
+                "SELKIES_SUBFOLDER",
+                if read_only {
+                    format!("/watch/{id}")
+                } else {
+                    format!("/desktop/{id}")
+                },
+            )
             .env("SELKIES_MODE", "websockets")
+            .env("SELKIES_ENABLE_DUAL_MODE", "false")
             .env("SELKIES_ENCODER", "jpeg")
-            .env("SELKIES_FRAMERATE", "30")
+            .env("SELKIES_FRAMERATE", if read_only { "15" } else { "30" })
             .env("SELKIES_MANUAL_WIDTH", "1280")
             .env("SELKIES_MANUAL_HEIGHT", "800")
             .env("SELKIES_AUDIO_ENABLED", "false|locked")
@@ -175,10 +197,44 @@ impl Desktop {
             .env("SELKIES_ENABLE_SHARING", "false")
             .env("SELKIES_COMMAND_ENABLED", "false")
             .env("SELKIES_FILE_TRANSFERS", "none")
-            .env("SELKIES_ENABLE_CLIPBOARD", "in")
+            .env("SELKIES_PRINTING_ENABLED", "false")
+            .env("SELKIES_UI_LAYOUT", "default")
+            .env("SELKIES_UI_SHOW_LOGO", "false")
+            .env("SELKIES_UI_SHOW_CORE_BUTTONS", "false")
             .env("SELKIES_UI_SIDEBAR_SHOW_APPS", "false")
             .env("SELKIES_UI_SIDEBAR_SHOW_FILES", "false")
             .env("SELKIES_UI_SIDEBAR_SHOW_SHARING", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_AUDIO_SETTINGS", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_GAMEPADS", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_WEBCAM", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_GAMING_MODE", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_SOFT_BUTTONS", "false")
+            .env("SELKIES_UI_SIDEBAR_SHOW_STATS", "false");
+        let auth = if read_only {
+            let control_password = Uuid::new_v4().simple().to_string();
+            let view_password = Uuid::new_v4().simple().to_string();
+            command
+                .env("SELKIES_ENABLE_BASIC_AUTH", "true")
+                .env("SELKIES_BASIC_AUTH_USER", "viewer")
+                .env("SELKIES_BASIC_AUTH_PASSWORD", &control_password)
+                .env("SELKIES_BASIC_AUTH_VIEWONLY_PASSWORD", &view_password)
+                .env("SELKIES_ENABLE_CLIPBOARD", "false")
+                .env("SELKIES_UI_SIDEBAR_SHOW_CLIPBOARD", "false")
+                .env("SELKIES_UI_SIDEBAR_SHOW_SHORTCUTS", "false")
+                .env("SELKIES_UI_SIDEBAR_SHOW_TRACKPAD", "false")
+                .env("SELKIES_UI_SIDEBAR_SHOW_KEYBOARD_BUTTON", "false");
+            let encoded = STANDARD.encode(format!("viewer:{view_password}"));
+            let mut value = HeaderValue::from_str(&format!("Basic {encoded}"))?;
+            value.set_sensitive(true);
+            Some(value)
+        } else {
+            command
+                // The private socket is reachable only through the lease-authenticated proxy.
+                .env("SELKIES_ENABLE_BASIC_AUTH", "false")
+                .env("SELKIES_ENABLE_CLIPBOARD", "in");
+            None
+        };
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .kill_on_drop(true)
@@ -187,6 +243,7 @@ impl Desktop {
         Ok(Self {
             child,
             socket,
+            auth,
             _directory: directory,
         })
     }
@@ -216,14 +273,29 @@ pub fn cookie(id: &str, lease: &str) -> Result<HeaderValue> {
     .map_err(|_| fail())
 }
 
+pub fn watch_cookie(id: &str, ticket: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(&format!(
+        "{WATCH_COOKIE}={ticket}; Max-Age=90; Path=/watch/{id}/; HttpOnly; Secure; SameSite=Strict"
+    ))
+    .map_err(|_| fail())
+}
+
+pub fn watch_credential(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, WATCH_COOKIE)
+}
+
 fn credential(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, COOKIE)
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find_map(|(key, value)| (key == COOKIE).then_some(value))
+        .find_map(|(key, value)| (key == name).then_some(value))
 }
 
 fn allowed_asset(asset: &str, websocket: bool) -> bool {
@@ -249,7 +321,7 @@ fn allowed_asset(asset: &str, websocket: bool) -> bool {
     })
 }
 
-pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Response> {
+pub async fn viewer(State(st): State<Shared>, request: Request) -> Result<Response> {
     let denied = || Error(StatusCode::NOT_FOUND, "private viewer unavailable");
     let (id, asset) = request
         .uri()
@@ -257,10 +329,7 @@ pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Re
         .strip_prefix("/desktop/")
         .and_then(|path| path.split_once('/'))
         .ok_or_else(denied)?;
-    let websocket = request
-        .headers()
-        .get(header::UPGRADE)
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let websocket = is_websocket(&request);
     if !allowed_asset(asset, websocket) {
         return Err(denied());
     }
@@ -294,7 +363,71 @@ pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Re
             }
         }
     };
+    proxy_stream(request, stream, None, websocket, denied).await
+}
 
+pub async fn watch_viewer(State(st): State<Shared>, request: Request) -> Result<Response> {
+    let denied = || Error(StatusCode::NOT_FOUND, "watch viewer unavailable");
+    let (id, asset) = request
+        .uri()
+        .path()
+        .strip_prefix("/watch/")
+        .and_then(|path| path.split_once('/'))
+        .ok_or_else(denied)?;
+    let websocket = is_websocket(&request);
+    if !allowed_asset(asset, websocket) {
+        return Err(denied());
+    }
+    let key = watch_credential(request.headers()).ok_or_else(denied)?;
+    let handle = st
+        .sessions
+        .read()
+        .await
+        .get(id)
+        .map(|entry| entry.session.clone())
+        .ok_or_else(denied)?;
+    let (stream, auth) = {
+        let mut session = handle.lock().await;
+        session.expire();
+        session.prune_watch_tickets();
+        if session.lease.as_ref().is_some_and(|l| l.human) {
+            return Err(denied());
+        }
+        let operator = session.authorize_watch_ticket(key).ok_or_else(denied)?;
+        if session.record.needs_sign_in && !operator {
+            return Err(denied());
+        }
+        let browser = session.browser.as_ref().ok_or_else(denied)?;
+        if session.watch_desktop.is_none() {
+            session.watch_desktop = Some(Desktop::start_watch(&browser.display, id)?);
+        }
+        let desktop = session.watch_desktop.as_mut().ok_or_else(fail)?;
+        let auth = desktop.auth.clone();
+        match desktop.connect().await {
+            Ok(stream) => (stream, auth),
+            Err(error) => {
+                session.watch_desktop = None;
+                return Err(error.into());
+            }
+        }
+    };
+    proxy_stream(request, stream, auth, websocket, denied).await
+}
+
+fn is_websocket(request: &Request) -> bool {
+    request
+        .headers()
+        .get(header::UPGRADE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
+async fn proxy_stream(
+    mut request: Request,
+    stream: UnixStream,
+    auth: Option<HeaderValue>,
+    websocket: bool,
+    denied: impl Fn() -> Error,
+) -> Result<Response> {
     let upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
     let mut forward = Request::new(Body::empty());
     *forward.version_mut() = Version::HTTP_11;
@@ -302,7 +435,7 @@ pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Re
     *forward.uri_mut() = request
         .uri()
         .path_and_query()
-        .ok_or_else(denied)?
+        .ok_or_else(&denied)?
         .as_str()
         .parse()
         .map_err(|_| denied())?;
@@ -319,6 +452,9 @@ pub async fn viewer(State(st): State<Shared>, mut request: Request) -> Result<Re
         for value in request.headers().get_all(&header) {
             forward.headers_mut().append(&header, value.clone());
         }
+    }
+    if let Some(auth) = auth {
+        forward.headers_mut().insert(header::AUTHORIZATION, auth);
     }
     if !forward.headers().contains_key(header::HOST)
         && let Some(authority) = request.uri().authority()
@@ -398,5 +534,15 @@ mod tests {
             HeaderValue::from_static("one=two; sessions_desktop=test-key"),
         );
         assert_eq!(credential(&headers), Some("test-key"));
+        let watch = watch_cookie("orders", "watch-key").unwrap();
+        assert_eq!(
+            watch,
+            "sessions_watch=watch-key; Max-Age=90; Path=/watch/orders/; HttpOnly; Secure; SameSite=Strict"
+        );
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static("sessions_watch=watch-key"),
+        );
+        assert_eq!(watch_credential(&headers), Some("watch-key"));
     }
 }

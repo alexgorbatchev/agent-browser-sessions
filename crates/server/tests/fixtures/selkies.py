@@ -16,7 +16,16 @@ class Viewer(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assert self.headers.get("Cookie") is None
-        assert self.headers.get("Authorization") is None
+        if os.environ.get("SELKIES_ENABLE_BASIC_AUTH") == "true":
+            user = os.environ["SELKIES_BASIC_AUTH_USER"]
+            view_pass = os.environ["SELKIES_BASIC_AUTH_VIEWONLY_PASSWORD"]
+            expected = "Basic " + base64.b64encode(f"{user}:{view_pass}".encode()).decode()
+            assert self.headers.get("Authorization") == expected
+            assert os.environ["SELKIES_BASIC_AUTH_PASSWORD"] != view_pass
+            body = b"Watch viewer"
+        else:
+            assert self.headers.get("Authorization") is None
+            body = b"Private viewer"
         prefix = os.environ["SELKIES_SUBFOLDER"]
         if self.path == prefix + "/api/websockets":
             assert self.headers["Upgrade"].lower() == "websocket"
@@ -34,7 +43,6 @@ class Viewer(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         assert self.path == prefix + "/"
-        body = b"Private viewer"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Set-Cookie", "backend=never-forwarded")

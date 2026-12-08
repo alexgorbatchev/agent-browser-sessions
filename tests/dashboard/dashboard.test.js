@@ -22,7 +22,7 @@ after(async () => {
 });
 
 async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
-  const context = await browser.newContext({viewport: {width: 1120, height: 800}});
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   const page = await context.newPage();
   if (measure) await page.coverage.startJSCoverage({resetOnNavigation: false});
   t.after(async () => {
@@ -39,8 +39,11 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
     } finally { await context.close(); }
   });
   const sessions = structuredClone(initial);
-  const state = {commands: [], thumbnails: [], watched: [], desktopLoads: 0, badList: false,
-    blockedRelease: false, revoked: false, lease: null, renewals: 0, takeovers: 0, badAuth: false};
+  const state = {
+    commands: [], thumbnails: [], watchStarts: [], desktopLoads: 0, watchLoads: 0,
+    badList: false, blockedRelease: false, revoked: false, lease: null, watchTicket: null,
+    renewals: 0, takeovers: 0, badAuth: false, releaseResult: null,
+  };
   const frame = await page.screenshot();
   await context.route("http://dashboard.test/**", async route => {
     const request = route.request();
@@ -56,7 +59,13 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
       assert.equal(request.headers().authorization, undefined);
       assert.ok(state.lease);
       state.desktopLoads++;
-      return route.fulfill({body: '<main>Remote browser</main>', contentType: "text/html"});
+      return route.fulfill({body: "<main>Remote browser</main>", contentType: "text/html"});
+    }
+    if (path.startsWith("/watch/")) {
+      assert.equal(request.headers().authorization, undefined);
+      assert.ok(state.watchTicket);
+      state.watchLoads++;
+      return route.fulfill({body: "<main>Read-only live browser</main>", contentType: "text/html"});
     }
     if (gateway) assert.equal(request.headers().authorization, undefined);
     if ((!gateway && request.headers().authorization !== "Bearer fixture-token") || state.revoked)
@@ -69,41 +78,73 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
       if (request.method() === "POST") {
         const item = request.postDataJSON();
         if (sessions.some(s => s.id === item.id)) return route.fulfill({status: 409, json: {error: "Session already exists"}});
-        sessions.push({...item, status: "idle", controller: null});
+        sessions.push({
+          ...item,
+          status: "idle",
+          controller: null,
+          browser_running: false,
+          control_mode: "none",
+          sign_in_state: "unverified",
+          check_state: item.refresh_seconds > 0 ? "active" : item.ready_selector ? "paused" : "unconfigured",
+          check_verified: false,
+        });
         return route.fulfill({json: item});
       }
       if (state.badList) return route.fulfill({status: 503, json: {error: "Try again later"}});
       return route.fulfill({json: sessions});
     }
-    const [, id, op] = path.match(/^\/api\/sessions\/([^/]+)(?:\/(\w+))?$/) ?? [];
+    const [, id, op] = path.match(/^\/api\/sessions\/([^/]+)(?:\/([\w-]+))?$/) ?? [];
     const session = sessions.find(s => s.id === id);
     if (!session) return route.fulfill({status: 404, json: {}});
     if (!op) return route.fulfill({json: session});
-    if (op === "thumbnail" || op === "watch") {
-      (op === "thumbnail" ? state.thumbnails : state.watched).push(id);
+    if (op === "thumbnail") {
+      state.thumbnails.push(id);
       if (session.status === "private" || (session.status === "needs_sign_in" && role !== "operator"))
         return route.fulfill({status: 423});
       return session.status === "idle" ? route.fulfill({status: 204}) : route.fulfill({
         contentType: "image/png", headers: {"X-Frame-Captured-At": String(Math.floor(Date.now() / 1000))}, body: frame,
       });
     }
+    if (op === "watch-desktop") {
+      state.watchStarts.push(id);
+      if (session.status === "private" || (session.status === "needs_sign_in" && role !== "operator"))
+        return route.fulfill({status: 423, json: {error: "session requires private operator control"}});
+      const running = session.browser_running ?? (session.status !== "idle");
+      if (!running && !(session.status === "needs_sign_in" && role === "operator"))
+        return route.fulfill({status: 204});
+      state.watchTicket = "watch-ticket-" + id;
+      return route.fulfill({json: {url: "/watch/" + id + "/", expires_at: Math.floor(Date.now() / 1000) + 90}});
+    }
     if (op === "takeover") {
       state.takeovers++;
       session.status = "private";
       session.controller = "Test operator";
+      session.browser_running = true;
+      session.control_mode = "private";
+      session.sign_in_state = "needs_sign_in";
       state.lease = "private-test-lease";
+      state.watchTicket = null;
       return route.fulfill({json: {lease_id: state.lease, expires_at: 1, max_until: 3}});
     }
-    if (!state.lease || request.headers()["x-session-lease"] !== state.lease) return route.fulfill({status: 409, json: {}});
+    if (!state.lease || request.headers()["x-session-lease"] !== state.lease) return route.fulfill({status: 409, json: {error: "invalid, expired or superseded lease"}});
     if (op === "renew") state.renewals++;
     if (op === "release" && state.blockedRelease) return route.fulfill({status: 423, json: {error: "Sign-in still required."}});
     if (op === "action") state.commands.push(request.postDataJSON());
     if (op === "release" || op === "abandon") {
       session.status = op === "release" ? "idle" : "needs_sign_in";
       session.controller = null;
+      session.control_mode = "none";
+      if (op === "release") {
+        session.sign_in_state = state.releaseResult?.sign_in_state ?? (session.check_verified ? "verified" : "unverified");
+        session.last_check_result = state.releaseResult?.last_check_result ?? (session.check_verified ? "verified" : "handoff_unverified");
+        session.last_checked = Math.floor(Date.now() / 1000);
+        if (session.sign_in_state === "verified") session.last_synced = session.last_checked;
+      } else {
+        session.sign_in_state = "needs_sign_in";
+      }
       state.lease = null;
     }
-    return route.fulfill({json: {}});
+    return route.fulfill({json: session});
   });
   await page.goto("http://dashboard.test" + (signIn ? "/sign-in/" + signIn : ""));
   async function connect(value = "fixture-token") {
@@ -114,12 +155,28 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
 }
 
 const profiles = [
-  {id: "active", label: "Active account", status: "active", controller: "Test agent"},
-  {id: "idle", label: "Idle account", status: "idle", controller: null},
-  {id: "protected", label: "Private account", status: "needs_sign_in", controller: null},
+  {
+    id: "active", label: "Active account", url: "https://example.com/account",
+    status: "active", controller: "Test agent", browser_running: true,
+    control_mode: "agent", sign_in_state: "verified", check_state: "paused_for_control",
+    check_verified: true, refresh_seconds: 900, ready_selector: "#account",
+    last_checked: 1700000000, last_synced: 1700000000, last_check_result: "verified",
+  },
+  {
+    id: "idle", label: "Idle account", url: "https://example.com/",
+    status: "idle", controller: null, browser_running: false,
+    control_mode: "none", sign_in_state: "unverified", check_state: "unconfigured",
+    check_verified: false, refresh_seconds: 0, ready_selector: "",
+  },
+  {
+    id: "protected", label: "Private account", url: "https://example.com/login",
+    status: "needs_sign_in", controller: null, browser_running: true,
+    control_mode: "none", sign_in_state: "needs_sign_in", check_state: "unconfigured",
+    check_verified: false, refresh_seconds: 0, ready_selector: "",
+  },
 ];
 
-test("operator previews a session awaiting sign-in and loses previews during private control", async t => {
+test("operator previews a session awaiting sign-in, watches live via full-viewport Selkies, and loses previews during private control", async t => {
   const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await connect("wrong");
   await page.getByText("Invalid access token.").waitFor();
@@ -128,41 +185,51 @@ test("operator previews a session awaiting sign-in and loses previews during pri
   await signIn.locator("img").waitFor();
   assert.ok(state.thumbnails.includes("protected"));
   await signIn.click();
-  await page.getByAltText("Browser viewport").waitFor();
-  assert.ok(state.watched.includes("protected"));
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
+  assert.ok(state.watchStarts.includes("protected"));
+  assert.equal(state.takeovers, 0);
+  const viewerBox = await page.locator("#desktop").boundingBox();
+  assert.ok(viewerBox.height >= 720, `expected full-viewport height, got ${viewerBox.height}`);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+  await page.getByRole("button", {name: "Status"}).click();
+  await page.locator("#status-panel").getByText("Sign-in required").waitFor();
   await page.getByRole("link", {name: "All sessions"}).click();
   await page.getByRole("searchbox").fill("unknown");
   await page.getByText("No matching sessions.").waitFor();
   await page.getByRole("searchbox").fill("Active");
   await page.locator(".card img").waitFor();
   sessions[0].status = "private";
-  await page.getByText("Preview hidden").waitFor();
+  await page.getByText("Locked in private control").waitFor();
   assert.equal(await page.locator(".card img").count(), 0);
   await page.getByRole("button", {name: "Disconnect"}).click();
   await page.getByLabel("Browser sessions access token").waitFor();
   assert.equal(await page.locator(".card").count(), 0);
 });
 
-test("agent watches on mobile while operator controls remain unavailable", async t => {
-  const {page, connect, state} = await fixture(t, {role:"agent", initial:profiles});
-  await page.setViewportSize({width: 360, height: 740});
+test("agent watches on mobile via read-only Selkies while operator controls and private sign-in remain unavailable", async t => {
+  const {page, connect, state} = await fixture(t, {role: "agent", initial: profiles});
+  await page.setViewportSize({width: 390, height: 844});
   await page.goto("http://dashboard.test/#/sessions/active");
   await connect();
-  await page.getByAltText("Browser viewport").waitFor();
-  await page.getByAltText("Browser viewport").click();
+  const viewer = page.frameLocator("#desktop").getByText("Read-only live browser");
+  await viewer.waitFor();
+  await viewer.click();
   assert.equal(state.commands.length, 0);
+  assert.equal(state.takeovers, 0);
   assert.equal(await page.getByRole("button", {name: "Take control"}).count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const box = await page.locator("#desktop").boundingBox();
+  assert.ok(box.height >= 700, `expected full-viewport mobile viewer, got ${box.height}`);
   await page.getByRole("link", {name: "All sessions"}).click();
   await page.getByRole("heading", {name: "Active account"}).waitFor();
   assert.equal(await page.getByRole("button", {name: "New session"}).count(), 0);
   await page.getByRole("link").filter({hasText: "Private account"}).click();
-  await page.getByText("Preview hidden during sign-in or private control.").waitFor();
+  await page.getByText("Non-operator viewers cannot view or control it.", {exact: false}).waitFor();
   assert.ok(!state.thumbnails.includes("protected"));
-  assert.ok(!state.watched.includes("protected"));
+  assert.ok(!state.watchStarts.includes("protected"));
 });
 
-test("operator creates a profile and explicitly takes and releases control", async t => {
+test("operator creates a profile, explicitly takes, reconnects, and releases control", async t => {
   const {page, connect, state, sessions} = await fixture(t);
   await connect();
   await page.getByText("No sessions connected.").waitFor();
@@ -173,34 +240,36 @@ test("operator creates a profile and explicitly takes and releases control", asy
   await page.getByText("Scheduled checks").click();
   await page.getByLabel("Interval in seconds").fill("120");
   await page.getByLabel("Signed-in element").fill("main");
-  await page.getByRole("button", {name:"Create session"}).click();
-  await page.getByRole("heading", {name:"Example account"}).waitFor();
+  await page.getByRole("button", {name: "Create session"}).click();
+  await page.getByRole("heading", {name: "Example account"}).waitFor();
   assert.equal(sessions[0].refresh_seconds, 120);
-  await page.getByRole("button", {name:"Take control"}).click();
+  await page.locator("#details").getByText("No validated check", {exact: false}).waitFor();
+  await page.locator("#control").click();
   const desktop = page.frameLocator('iframe[title="Selkies remote browser"]');
   await desktop.getByText("Remote browser").waitFor();
-  const watched = state.watched.length;
-  assert.equal(await page.getByAltText("Browser viewport").count(), 0);
+  assert.equal(state.desktopLoads, 1);
+  await page.getByRole("button", {name: "Reconnect"}).click();
+  await t.waitFor(() => assert.equal(state.desktopLoads, 2));
+  assert.equal(state.renewals, 1);
+  assert.equal(state.takeovers, 1);
   state.blockedRelease = true;
-  await page.getByRole("button",{name:"Release control"}).click();
-  await page.getByText("The signed-in page is not ready.", {exact:false}).waitFor();
+  await page.getByRole("button", {name: "Release control"}).click();
+  await page.getByText("The signed-in page is not ready.", {exact: false}).waitFor();
   assert.ok(state.lease);
   await desktop.getByText("Remote browser").waitFor();
-  assert.equal(state.watched.length, watched);
-  assert.equal(state.desktopLoads, 2);
+  assert.equal(state.desktopLoads, 3);
   state.blockedRelease = false;
-  await page.getByRole("button",{name:"Release control"}).click();
-  await page.getByText("Watch only").waitFor();
+  await page.getByRole("button", {name: "Release control"}).click();
+  await page.getByText("Watching").waitFor();
   assert.equal(state.lease, null);
-  assert.equal(await page.locator("#desktop").isVisible(), false);
-  await page.getByRole("button", {name:"Take control"}).click();
-  await page.getByRole("button", {name:"Release control"}).waitFor();
-  await page.getByRole("link", {name:"All sessions"}).click();
+  await page.locator("#control").click();
+  await page.getByRole("button", {name: "Release control"}).waitFor();
+  await page.getByRole("link", {name: "All sessions"}).click();
   await t.waitFor(() => assert.equal(state.lease, null));
 });
 
 test("recovers previews after a service interruption and disconnects a revoked account", async t => {
-  const {page, connect, state} = await fixture(t, {initial: profiles});
+  const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await connect();
   const activePreview = page.getByRole("link").filter({hasText: "Active account"}).locator("img");
   await activePreview.waitFor();
@@ -215,24 +284,34 @@ test("recovers previews after a service interruption and disconnects a revoked a
   assert.equal(await page.locator(".card").count(), 0);
 });
 
-test("renews the viewer without reloading and removes it when the lease expires", async t => {
-  const {page, connect, state} = await fixture(t, {initial: profiles});
+test("renews control and watch streams without reloading and shows explicit expired-control state", async t => {
+  const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await page.clock.install();
   await connect();
   await page.getByRole("link").filter({hasText: "Private account"}).click();
-  await page.getByRole("button", {name: "Take control"}).click();
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
+  await page.clock.fastForward(20500);
+  await t.waitFor(() => assert.ok(state.watchStarts.length >= 2));
+  assert.equal(state.watchLoads, 1);
+  await page.getByRole("button", {name: "Reconnect"}).click();
+  await t.waitFor(() => assert.equal(state.watchLoads, 2));
+
+  await page.locator("#control").click();
   await page.frameLocator("#desktop").getByText("Remote browser").waitFor();
   await page.clock.fastForward(20500);
   await t.waitFor(() => assert.equal(state.renewals, 1));
   assert.equal(state.desktopLoads, 1);
   state.lease = null;
+  sessions[2].status = "needs_sign_in";
   await page.clock.fastForward(20000);
-  await page.getByText("Watch only").waitFor();
+  await page.getByRole("heading", {name: "Private control expired"}).waitFor();
   assert.equal(await page.locator("#desktop").getAttribute("src"), null);
+  await page.getByRole("button", {name: "Watch live"}).click();
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
 });
 
-test("reload restores the filter and watch view until disconnect", async t => {
-  const {page, connect} = await fixture(t, {initial: profiles});
+test("reload restores the filter and watch view until explicit disconnect from detail toolbar", async t => {
+  const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await connect();
   const filter = page.getByRole("searchbox");
   const active = page.getByRole("link").filter({hasText: "Active account"});
@@ -242,20 +321,22 @@ test("reload restores the filter and watch view until disconnect", async t => {
   assert.equal(await filter.inputValue(), "Active");
   assert.equal(await page.locator(".card").count(), 1);
   await active.click();
-  await page.getByAltText("Browser viewport").waitFor();
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
+  assert.equal(state.takeovers, 0);
   await page.reload();
-  await page.getByAltText("Browser viewport").waitFor();
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
+  assert.equal(state.takeovers, 0);
   assert.equal(await page.locator("h1:visible").textContent(), "Active account");
-  await page.getByRole("button", {name: "Disconnect"}).click();
+  await page.locator("#detail-sign-out").click();
   await page.reload();
   await page.getByLabel("Browser sessions access token").waitFor();
 });
 
-test("reload reopens private control only while the same lease is valid", async t => {
+test("reload reopens private control only while the same lease is valid and shows expired state when gone", async t => {
   const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await connect();
   await page.getByRole("link").filter({hasText: "Private account"}).click();
-  await page.getByRole("button", {name: "Take control"}).click();
+  await page.locator("#control").click();
   const viewer = page.frameLocator("#desktop").getByText("Remote browser");
   await viewer.waitFor();
   const lease = state.lease;
@@ -270,15 +351,15 @@ test("reload reopens private control only while the same lease is valid", async 
   state.lease = null;
   sessions[2].status = "needs_sign_in";
   await page.reload();
-  await page.getByText("Private control is no longer available.").waitFor();
-  await page.getByRole("button", {name: "Take control"}).waitFor();
+  await page.getByRole("heading", {name: "Private control expired"}).waitFor();
+  await page.getByText("Private control is no longer available.").first().waitFor();
   assert.equal(await page.locator("#desktop").getAttribute("src"), null);
   assert.equal(state.takeovers, 1);
   assert.equal(state.desktopLoads, 2);
 });
 
 test("transient startup failure preserves the connection and revocation clears it", async t => {
-  const {page, connect, state} = await fixture(t, {initial: profiles});
+  const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
   await connect();
   const active = page.getByRole("link").filter({hasText: "Active account"});
   await active.waitFor();
@@ -297,27 +378,73 @@ test("transient startup failure preserves the connection and revocation clears i
   assert.equal(await active.count(), 0);
 });
 
-test("private sign-in opens directly, survives reload, and returns control", async t => {
-  const {page, state} = await fixture(t, {signIn: "protected", initial: [
-    {...profiles[2], label: "Example account", url: "https://example.com/account"},
-  ]});
+test("private sign-in opens directly, survives reload, handles expired lease, and surfaces broker check status on handback", async t => {
+  const {page, sessions, state} = await fixture(t, {
+    signIn: "protected",
+    initial: [{...profiles[2], label: "Example account", url: "https://example.com/account"}],
+  });
   const desktop = page.frameLocator("#desktop");
   const done = page.getByRole("button", {name: "Done signing in"});
   await done.waitFor();
   await desktop.getByText("Remote browser").waitFor();
   assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
   assert.equal(await page.getByRole("link", {name: "All sessions"}).isVisible(), false);
-  assert.equal(await page.getByText("example.com", {exact: true}).isVisible(), true);
+  assert.equal(await page.locator("#detail-sign-out").isVisible(), false);
+  await page.locator("#details").getByText("example.com", {exact: false}).waitFor();
   await page.reload();
   await done.waitFor();
   await desktop.getByText("Remote browser").waitFor();
   assert.equal(state.takeovers, 1);
   assert.equal(state.renewals, 1);
-  assert.equal(state.watched.length, 0);
+  assert.equal(state.watchStarts.length, 0);
+
+  // Expire lease and reload: must show expired state, NOT auto-takeover!
+  state.lease = null;
+  sessions[0].status = "needs_sign_in";
+  await page.reload();
+  await page.getByRole("heading", {name: "Private control expired"}).waitFor();
+  assert.equal(state.takeovers, 1);
+  await page.locator("#control").click();
+  await done.waitFor();
+  assert.equal(state.takeovers, 2);
+
+  // Done signing in with no validated check configured: must NOT claim verified!
   await done.click();
-  await page.getByText("Sign-in handoff complete. You can close this tab.").waitFor();
+  await page.getByRole("heading", {name: "Control handed back · No validated check"}).waitFor();
   assert.equal(state.lease, null);
   await page.reload();
-  await page.getByText("Sign-in handoff complete. You can close this tab.").waitFor();
-  assert.equal(state.takeovers, 1);
+  await page.getByRole("heading", {name: "Control handed back · No validated check"}).waitFor();
+  assert.equal(state.takeovers, 2);
+
+  // Verify pending_verification and verified states are distinctly surfaced
+  sessions[0].sign_in_state = "pending_verification";
+  sessions[0].check_state = "active";
+  sessions[0].refresh_seconds = 900;
+  await page.reload();
+  await page.getByRole("heading", {name: "Control handed back · Verification pending"}).waitFor();
+
+  sessions[0].sign_in_state = "verified";
+  sessions[0].last_check_result = "verified";
+  await page.reload();
+  await page.getByRole("heading", {name: "Sign-in verified"}).waitFor();
+
+  sessions[0].status = "error";
+  sessions[0].last_check_result = "failed";
+  await page.reload();
+  await page.getByRole("heading", {name: "Check failed"}).waitFor();
+
+  sessions[0].status = "private";
+  await page.reload();
+  await page.getByRole("heading", {name: "Sign-in is open in another tab"}).waitFor();
+});
+
+test("shows locked and idle states clearly on detail view", async t => {
+  const {page, connect, sessions} = await fixture(t, {initial: profiles});
+  await connect();
+  await page.getByRole("link").filter({hasText: "Idle account"}).click();
+  await page.getByRole("heading", {name: "No active browser"}).waitFor();
+  sessions[1].status = "private";
+  sessions[1].controller = "Other operator";
+  await page.getByRole("heading", {name: "Private control active"}).waitFor();
+  assert.equal(await page.locator("#control").isVisible(), false);
 });

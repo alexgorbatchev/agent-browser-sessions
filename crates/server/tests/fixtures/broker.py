@@ -26,15 +26,15 @@ BINARY = sys.argv[1]
 
 
 @contextmanager
-def desktop_socket(addr, lease):
+def viewer_socket(addr, path, cookie_name, ticket):
     host, port = addr.split(":")
     nonce = base64.b64encode(secrets.token_bytes(16)).decode()
     with socket.create_connection((host, int(port)), timeout=5) as conn, conn.makefile("rb") as stream:
         conn.sendall((
-            f"GET /desktop/orders/api/websockets HTTP/1.1\r\nHost: {addr}\r\n"
+            f"GET {path} HTTP/1.1\r\nHost: {addr}\r\n"
             "Connection: Upgrade\r\nUpgrade: websocket\r\n"
             f"Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n"
-            f"Cookie: sessions_desktop={lease}\r\n\r\n"
+            f"Cookie: {cookie_name}={ticket}\r\n\r\n"
         ).encode())
         assert stream.readline().startswith(b"HTTP/1.1 101")
         while (line := stream.readline()) and line != b"\r\n":
@@ -44,6 +44,14 @@ def desktop_socket(addr, lease):
         conn.sendall(b"\x82\x82mask\x02\x0a")
         assert stream.read(4) == b"\x82\x02ok"
         yield stream
+
+
+def desktop_socket(addr, lease):
+    return viewer_socket(addr, "/desktop/orders/api/websockets", "sessions_desktop", lease)
+
+
+def watch_socket(addr, ticket):
+    return viewer_socket(addr, "/watch/orders/api/websockets", "sessions_watch", ticket)
 
 
 class Notice(BaseHTTPRequestHandler):
@@ -120,7 +128,7 @@ def run(tmp):
            "SESSIONS_AGENTS_JSON": extra_grants,
            "SESSIONS_ADMIN_TOKEN": ADMIN, "SESSIONS_NOTIFICATION_WEBHOOK": f"http://127.0.0.1:{hook.server_port}/notify"}
 
-    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None, extra=None):
+    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None, watch_cookie=None, extra=None, capture_headers=None):
         url = "http://" + env["SESSIONS_BIND"] + path
         headers = {"Content-Type": "application/json"}
         if token:
@@ -129,6 +137,8 @@ def run(tmp):
             headers["X-Session-Lease"] = lease
         if desktop_cookie:
             headers["Cookie"] = "sessions_desktop=" + desktop_cookie
+        elif watch_cookie:
+            headers["Cookie"] = "sessions_watch=" + watch_cookie
         if extra:
             headers.update(extra)
         req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, headers)
@@ -140,14 +150,22 @@ def run(tmp):
             data = resp.read()
             assert resp.status == status, (path, status, resp.status, data[:512])
             assert resp.headers["Cache-Control"] == "no-store"
-            if path.startswith("/desktop/"):
+            if path.startswith("/desktop/") or path.startswith("/watch/"):
                 assert "Set-Cookie" not in resp.headers
+            if capture_headers is not None:
+                capture_headers.update(resp.headers.items())
             if resp.headers.get_content_type() == "application/json":
                 return json.loads(data)
             if resp.headers.get_content_type() == "image/png":
                 assert int(resp.headers["X-Frame-Captured-At"]) <= time.time()
                 assert data.startswith(b"\x89PNG")
             return data
+
+    def cookie_ticket(headers, name):
+        header = next((v for k, v in headers.items() if k.lower() == "set-cookie"), "")
+        prefix = name + "="
+        assert header.startswith(prefix), (header, headers)
+        return header[len(prefix):].split(";", 1)[0]
 
     def session(path, *args, **kwargs):
         return request("/api/sessions/orders" + path, *args, **kwargs)
@@ -198,6 +216,8 @@ def run(tmp):
         request("/api/sessions/second", token=READER, status=404)
         session("/thumbnail", status=204)
         session("/watch", status=204)
+        session("/watch-desktop", {}, status=204)
+        request("/watch/orders/", status=404)
         request("/api/sessions/offline/acquire", {}, status=502)
         session("/takeover", {}, READER, status=403)
         lease = session("/acquire", {}, READER)["lease_id"]
@@ -217,6 +237,15 @@ def run(tmp):
         session("/action", {"action": "pointer", "x": 8, "y": 8}, READER, lease, status=400)
         assert session("/thumbnail", token=READER) == session("/thumbnail", token=READER)
         session("/watch", token=READER)
+        watch_headers = {}
+        watch_info = session("/watch-desktop", {}, token=READER, capture_headers=watch_headers)
+        assert watch_info["url"] == "/watch/orders/"
+        watch_ticket = cookie_ticket(watch_headers, "sessions_watch")
+        assert request("/watch/orders/", watch_cookie=watch_ticket) == b"Watch viewer"
+        request("/watch/orders/api/tokens", watch_cookie=watch_ticket, status=404)
+        request("/watch/healthy/", watch_cookie=watch_ticket, status=404)
+        with watch_socket(env["SESSIONS_BIND"], watch_ticket):
+            pass
         session("/release", {}, READER, lease)
         session("/renew", {}, READER, lease, status=409)
         lease = session("/acquire", {}, EDITOR)["lease_id"]
@@ -224,7 +253,18 @@ def run(tmp):
         session("/action", {"action": "click", "selector": "a"}, EDITOR, lease)
         session("/action", {"action": "fill", "selector": "#memo", "text": "notes"}, EDITOR, lease)
         session("/action", {"action": "fill", "selector": "#file", "text": "notes"}, EDITOR, lease, status=502)
-        human = session("/takeover", {})["lease_id"]
+        watch_headers = {}
+        session("/watch-desktop", {}, token=READER, capture_headers=watch_headers)
+        watch_ticket = cookie_ticket(watch_headers, "sessions_watch")
+        with watch_socket(env["SESSIONS_BIND"], watch_ticket) as watch_ws:
+            human = session("/takeover", {})["lease_id"]
+            assert watch_ws.read(1) == b""
+        request("/watch/orders/", watch_cookie=watch_ticket, status=404)
+        session("/watch-desktop", {}, token=READER, status=423)
+        session("/watch-desktop", {}, token=ADMIN, status=423)
+        renew_headers = {}
+        assert session("/renew", {}, lease=human, capture_headers=renew_headers)["lease_id"] == human
+        assert cookie_ticket(renew_headers, "sessions_desktop") == human
         session("/takeover", {}, status=409)
         session("/action", {"action": "read"}, EDITOR, lease, status=409)
         session("/visual", click, EDITOR, lease, status=409)
@@ -254,6 +294,13 @@ def run(tmp):
             session(path)
             session(path, token=READER, status=423)
             session(path, token=None, status=401)
+        op_watch_headers = {}
+        session("/watch-desktop", {}, capture_headers=op_watch_headers)
+        op_watch_ticket = cookie_ticket(op_watch_headers, "sessions_watch")
+        assert request("/watch/orders/", watch_cookie=op_watch_ticket) == b"Watch viewer"
+        assert session("")["status"] == "needs_sign_in"
+        assert session("")["control_mode"] == "none"
+        session("/watch-desktop", {}, token=READER, status=423)
         eventually(lambda: {e["session_id"] for e in hook.events} == {"orders", "needs-login"})
         assert len(hook.events) == 2
         assert request("/api/sessions/healthy")["last_synced"]
@@ -275,7 +322,10 @@ def run(tmp):
         request(setup_path + "/schedule", setup_check, PROVISIONER, status=400)
         human = request(handoff_path + "/takeover", {}, token=None, extra=trusted)["lease_id"]
         request(setup_path + "/schedule", setup_check, ADMIN, human, status=423)
-        request(handoff_path + "/release", {}, None, human, extra=trusted)
+        released = request(handoff_path + "/release", {}, None, human, extra=trusted)
+        assert released["sign_in_state"] == "unverified"
+        assert released["check_state"] == "unconfigured"
+        assert released["last_check_result"] == "handoff_unverified"
         setup_lease = request(setup_path + "/acquire", {}, PROVISIONER)["lease_id"]
         read = request(setup_path + "/action", {"action": "check_candidates"}, PROVISIONER, setup_lease)
         assert read["candidates"] == [{"selector": ".account-only", "label": "Account"}]
@@ -286,8 +336,15 @@ def run(tmp):
         scheduled = request(setup_path + "/schedule", setup_check, PROVISIONER, setup_lease)
         assert scheduled["refresh_seconds"] == 900 and scheduled["check_url"] == setup_check["url"]
         assert scheduled["last_synced"] and scheduled["ready_selector"] == ".account-only"
+        assert scheduled["check_verified"] is True
+        assert scheduled["sign_in_state"] == "verified"
+        assert scheduled["check_state"] == "paused_for_control"
+        assert scheduled["last_check_result"] == "verified"
         request(setup_path + "/release", {}, PROVISIONER, setup_lease)
-        assert request("/api/provision", NEW_PROFILE, PROVISIONER)["refresh_seconds"] == 900
+        after_release = request("/api/provision", NEW_PROFILE, PROVISIONER)
+        assert after_release["refresh_seconds"] == 900
+        assert after_release["check_state"] == "active"
+        assert after_release["sign_in_state"] == "verified"
         request("/api/sessions/healthy/schedule/disable", {}, token=READER, status=404)
         request(setup_path + "/schedule/disable", {}, token=EDITOR, status=404)
         healthy_schedule = "/api/sessions/healthy/schedule/disable"

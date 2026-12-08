@@ -15,7 +15,10 @@
       <span class="brand-icon" aria-hidden="true"><i></i></span>
       Browser sessions
     </a>
-    <button id="sign-out" class="quiet" hidden>Disconnect</button>
+    <button id="sign-out" type="button" class="quiet btn-icon" hidden>
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6"/></svg>
+      <span>Disconnect</span>
+    </button>
   </header>
   <main>
     <p id="notice" class="notice" role="alert" hidden></p>
@@ -24,7 +27,10 @@
       <form id="connect">
         <label for="credential">Browser sessions access token</label>
         <input id="credential" type="password" required autocomplete="off" spellcheck="false">
-        <button type="submit" class="primary">Connect</button>
+        <button type="submit" class="primary btn-icon">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h6.5a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6M8.5 11l3-3-3-3M11.5 8H2.5"/></svg>
+          <span>Connect</span>
+        </button>
       </form>
     </section>
     <section id="overview">
@@ -33,19 +39,60 @@
         <div class="actions"><label class="search" id="search-field" hidden>
           <span class="glass" aria-hidden="true"></span>
           <input id="filter" type="search" placeholder="Find a session" aria-label="Find a session" autocomplete="off">
-        </label><button id="new-session" class="primary" hidden>New session</button></div>
+        </label><button id="new-session" type="button" class="primary btn-icon" hidden>
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+          <span>New session</span>
+        </button></div>
       </div>
       <div id="cards" class="grid"></div>
       <div id="empty" class="empty" hidden></div>
     </section>
     <section id="detail" hidden>
-      <a class="back" href="#/">← All sessions</a>
-      <div class="heading">
-        <div><h1 id="name"></h1><div class="detail-meta"><span id="mode" role="status"></span><p id="details"></p></div></div>
-        <button id="control" class="primary" hidden>Take control</button>
-      </div>
+      <header class="toolbar">
+        <div class="toolbar-identity">
+          <a class="back btn-icon" href="#/" aria-label="All sessions">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5"/></svg>
+            <span>Sessions</span>
+          </a>
+          <h1 id="name"></h1>
+          <span id="mode" class="pill" role="status"></span>
+          <p id="details" class="toolbar-meta"></p>
+        </div>
+        <div class="toolbar-actions">
+          <button id="status-toggle" type="button" class="tool btn-icon" aria-expanded="false" aria-controls="status-panel">
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7v4M8 4.8v.4"/></svg>
+            <span>Status</span>
+          </button>
+          <button id="reconnect" type="button" class="tool btn-icon" hidden>
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.7h-2.7"/></svg>
+            <span>Reconnect</span>
+          </button>
+          <button id="control" type="button" class="primary btn-icon" hidden>
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path id="control-ico" d="M3 2.5l4.2 10.5 1.8-4 4-1.8L3 2.5z"/></svg>
+            <span id="control-label"></span>
+          </button>
+          <button id="detail-sign-out" type="button" class="tool quiet btn-icon" hidden>
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6"/></svg>
+            <span>Disconnect</span>
+          </button>
+        </div>
+      </header>
+      <section id="status-panel" class="status-panel" aria-label="Broker session status" hidden>
+        <dl class="status-grid">
+          <div><dt>Browser</dt><dd id="stat-browser">—</dd></div>
+          <div><dt>Sign-in</dt><dd id="stat-signin">—</dd></div>
+          <div><dt>Checks</dt><dd id="stat-checks">—</dd></div>
+          <div><dt>Last check</dt><dd id="stat-last">—</dd></div>
+          <div id="stat-site-row" hidden><dt>Site</dt><dd id="stat-site">—</dd></div>
+        </dl>
+      </section>
       <div id="stage" class="stage">
-        <p id="stage-message" role="status">Loading preview…</p>
+        <div id="stage-empty" class="stage-empty">
+          <h2 id="stage-title" hidden></h2>
+          <p id="stage-message" role="status">Loading preview…</p>
+          <p id="stage-meta" class="stage-meta" hidden></p>
+          <div id="stage-actions" class="stage-actions" hidden></div>
+        </div>
         <iframe id="desktop" title="Selkies remote browser" allow="clipboard-read; clipboard-write; fullscreen" hidden></iframe>
       </div>
     </section>
@@ -53,7 +100,11 @@
   <template id="session-card">
     <a class="card">
       <div class="preview"><span class="frame-label"></span><time hidden></time></div>
-      <div class="card-body"><div class="status"></div><h2></h2><p></p></div>
+      <div class="card-body">
+        <div class="card-top"><div class="status"></div><span class="card-check"></span></div>
+        <h2></h2>
+        <p></p>
+      </div>
     </a>
   </template>
   <dialog id="create-dialog" aria-labelledby="create-title">

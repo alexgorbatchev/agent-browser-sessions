@@ -24,6 +24,7 @@ pub async fn run(st: Shared) {
                 continue;
             };
             s.expire();
+            s.prune_watch_tickets();
             if let (Some(endpoint), Some(event)) = (&hook, s.record.notification.clone())
                 && s.record.notify_after <= now()
                 && s.lease.is_none()
@@ -57,13 +58,24 @@ pub async fn run(st: Shared) {
                             s.record.error = false;
                             if !ready {
                                 s.record.challenge();
+                                s.record.last_check_result = Some("needs_sign_in".into());
+                                s.stop_watchers(true).await;
                             }
                             if ready {
-                                s.record.last_synced = s.record.last_checked
+                                s.record.last_synced = s.record.last_checked;
+                                s.record.last_check_result = Some(
+                                    if s.record.check_verified {
+                                        "verified"
+                                    } else {
+                                        "unverified_selector"
+                                    }
+                                    .into(),
+                                );
                             }
                         }
                         Err(_) => {
                             s.record.error = true;
+                            s.record.last_check_result = Some("failed".into());
                         }
                     }
                     s.thumb = None;
@@ -72,10 +84,12 @@ pub async fn run(st: Shared) {
                     }
                 });
             } else if s.lease.is_none()
+                && s.watch_tickets.is_empty()
                 && s.last_used.elapsed() > Duration::from_secs(600)
                 && let Some(b) = s.browser.take()
             {
                 tokio::spawn(async move {
+                    s.stop_watchers(false).await;
                     b.close().await;
                     drop(s)
                 });

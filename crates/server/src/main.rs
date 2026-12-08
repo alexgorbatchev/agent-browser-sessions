@@ -49,7 +49,8 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
             post(programmatic_action).put(set_programmatic),
         )
         .route("/api/sessions/{id}/thumbnail", get(thumbnail))
-        .route("/api/sessions/{id}/watch", get(watch));
+        .route("/api/sessions/{id}/watch", get(watch))
+        .route("/api/sessions/{id}/watch-desktop", post(watch_desktop));
     if let Some(gateway) = gateway {
         router = router.merge(
             Router::new()
@@ -78,6 +79,8 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         ))
         .route("/desktop/{id}/", get(desktop::viewer))
         .route("/desktop/{id}/{*asset}", get(desktop::viewer))
+        .route("/watch/{id}/", get(desktop::watch_viewer))
+        .route("/watch/{id}/{*asset}", get(desktop::watch_viewer))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
@@ -155,6 +158,7 @@ async fn main() -> Result<()> {
         .collect();
     for handle in handles {
         let mut session = handle.lock().await;
+        session.stop_watchers(false).await;
         session.lease = None;
         if let Some(b) = session.browser.take() {
             b.close().await;

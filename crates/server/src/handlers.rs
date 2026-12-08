@@ -157,8 +157,10 @@ pub async fn setup_check(
     }
     let previous = std::mem::replace(&mut session.profile, profile);
     let record = session.record.clone();
+    session.record.check_verified = true;
     session.record.last_checked = Some(now());
     session.record.last_synced = session.record.last_checked;
+    session.record.last_check_result = Some("verified".into());
     session.record.error = false;
     if let Err(error) = st.save(&session).await {
         session.profile = previous;
@@ -235,6 +237,7 @@ async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json
     // Closing the old controller is immediate: each browser command requires the
     // live lease, and the session mutex spans the actual driver operation.
     if human {
+        s.stop_watchers(false).await;
         s.lease = None;
         s.thumb = None;
         s.record.needs_sign_in = true;
@@ -255,12 +258,22 @@ pub async fn renew(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<Receipt>> {
+) -> Result<Response> {
     let p = st.access.auth(&h)?;
     let mut s = st.get(&h, &id).await?;
     let lease = s.lease(&p.name, lease_header(&h)?)?;
     lease.renew();
-    Ok(Json(lease.receipt()))
+    let human = lease.human;
+    let receipt = lease.receipt();
+    if human {
+        Ok((
+            [(header::SET_COOKIE, desktop::cookie(&id, &receipt.lease_id)?)],
+            Json(receipt),
+        )
+            .into_response())
+    } else {
+        Ok(Json(receipt).into_response())
+    }
 }
 pub async fn release(
     State(st): State<Shared>,
@@ -288,7 +301,16 @@ pub async fn release(
         s.record.needs_sign_in = false;
         s.record.notification = None;
         s.record.error = false;
-        s.record.last_checked = Some(now());
+        let ts = now();
+        s.record.last_checked = Some(ts);
+        if s.profile.ready_selector.is_empty() {
+            s.record.last_check_result = Some("handoff_unverified".into());
+        } else if s.record.check_verified {
+            s.record.last_synced = Some(ts);
+            s.record.last_check_result = Some("verified".into());
+        } else {
+            s.record.last_check_result = Some("unverified_selector".into());
+        }
         st.save(&s).await?;
     }
     s.lease = None;
@@ -307,6 +329,7 @@ pub async fn abandon(
         return Err(bad("operator takeover required"));
     }
     s.record.needs_sign_in = true;
+    s.stop_watchers(true).await;
     s.thumb = None;
     st.save(&s).await?;
     s.lease = None;
@@ -318,6 +341,9 @@ async fn ensure_page(st: &Shared, s: &mut Session, page: &crate::browser::Page) 
     }
     if !s.protected_page(page) {
         s.record.challenge();
+        s.record.last_checked = Some(now());
+        s.record.last_check_result = Some("needs_sign_in".into());
+        s.stop_watchers(true).await;
         s.thumb = None;
         if !s.lease.as_ref().is_some_and(|l| l.human) {
             s.lease = None;
@@ -363,6 +389,9 @@ pub async fn action(
     let origin = s.profile.origin();
     if matches!(cmd, Action::Challenge) {
         s.record.challenge();
+        s.record.last_checked = Some(now());
+        s.record.last_check_result = Some("needs_sign_in".into());
+        s.stop_watchers(true).await;
         s.lease = None;
         st.save(&s).await?;
         return Ok(Json(json!({"status":"needs_sign_in"})));
@@ -379,6 +408,14 @@ pub async fn action(
             s.record.last_checked = Some(now());
             if ready {
                 s.record.last_synced = s.record.last_checked;
+                s.record.last_check_result = Some(
+                    if s.record.check_verified {
+                        "verified"
+                    } else {
+                        "unverified_selector"
+                    }
+                    .into(),
+                );
             }
             s.record.error = false;
             st.save(&s).await?;
@@ -482,6 +519,7 @@ pub async fn set_programmatic(
             return Err(error);
         }
         session.thumb = None;
+        session.stop_watchers(false).await;
         if let Some(browser) = session.browser.take() {
             browser.close().await;
         }
@@ -550,6 +588,36 @@ pub async fn watch(
     Path(id): Path<String>,
 ) -> Result<Response> {
     frame(&st, &h, &id, false).await
+}
+pub async fn watch_desktop(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let p = st.access.auth(&h)?;
+    let mut s = st.get(&h, &id).await?;
+    s.expire();
+    let human = s.lease.as_ref().is_some_and(|l| l.human);
+    let sign_in_preview = s.record.needs_sign_in && !human;
+    if human || (sign_in_preview && !p.operator) {
+        return Err(private());
+    }
+    if sign_in_preview {
+        s.open(&st.dir, st.proxy).await?;
+    }
+    let Some(b) = s.browser.as_ref() else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    if !sign_in_preview {
+        let page = b.page(&s.profile.ready_selector).await?;
+        ensure_page(&st, &mut s, &page).await?;
+    }
+    let ticket = s.issue_watch_ticket(p.operator, desktop::watch_credential(&h));
+    Ok((
+        [(header::SET_COOKIE, desktop::watch_cookie(&id, &ticket)?)],
+        Json(json!({"url": format!("/watch/{id}/"), "expires_at": now() + 90})),
+    )
+        .into_response())
 }
 async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Response> {
     let p = st.access.auth(h)?;

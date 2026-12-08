@@ -10,6 +10,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 pub fn now() -> u64 {
     SystemTime::now()
@@ -89,6 +90,10 @@ pub struct Record {
     #[serde(default)]
     pub error: bool,
     #[serde(default)]
+    pub check_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check_result: Option<String>,
+    #[serde(default)]
     pub notification: Option<String>,
     #[serde(default)]
     pub notify_after: u64,
@@ -148,6 +153,12 @@ impl Lease {
         }
     }
 }
+pub struct WatchTicket {
+    pub id: String,
+    pub operator: bool,
+    pub until: Instant,
+}
+
 #[derive(Serialize)]
 pub struct View {
     #[serde(flatten)]
@@ -156,12 +167,21 @@ pub struct View {
     pub controller: Option<String>,
     pub last_checked: Option<u64>,
     pub last_synced: Option<u64>,
+    pub browser_running: bool,
+    pub control_mode: &'static str,
+    pub sign_in_state: &'static str,
+    pub check_state: &'static str,
+    pub check_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_check_result: Option<String>,
 }
 pub struct Session {
     pub profile: Profile,
     pub record: Record,
     pub lease: Option<Lease>,
     pub browser: Option<Browser>,
+    pub watch_desktop: Option<Desktop>,
+    pub watch_tickets: Vec<WatchTicket>,
     pub thumb: Option<(Instant, axum::body::Bytes)>,
     pub last_used: Instant,
 }
@@ -172,6 +192,8 @@ impl Session {
             record,
             lease: None,
             browser: None,
+            watch_desktop: None,
+            watch_tickets: Vec::new(),
             thumb: None,
             last_used: Instant::now(),
         }
@@ -180,6 +202,55 @@ impl Session {
         if self.lease.as_ref().is_some_and(|l| !l.valid()) {
             self.lease = None;
             self.thumb = None;
+        }
+    }
+    pub fn issue_watch_ticket(&mut self, operator: bool, existing: Option<&str>) -> String {
+        self.prune_watch_tickets();
+        let until = Instant::now() + Duration::from_secs(90);
+        if let Some(current) = existing
+            && let Some(ticket) = self.watch_tickets.iter_mut().find(|ticket| {
+                ticket.operator == operator
+                    && bool::from(ticket.id.as_bytes().ct_eq(current.as_bytes()))
+            })
+        {
+            ticket.until = until;
+            return ticket.id.clone();
+        }
+        if self.watch_tickets.len() >= 16 {
+            self.watch_tickets.remove(0);
+        }
+        let id = Uuid::new_v4().to_string();
+        self.watch_tickets.push(WatchTicket {
+            id: id.clone(),
+            operator,
+            until,
+        });
+        id
+    }
+    pub fn authorize_watch_ticket(&mut self, key: &str) -> Option<bool> {
+        let until = Instant::now() + Duration::from_secs(90);
+        let ticket = self
+            .watch_tickets
+            .iter_mut()
+            .find(|ticket| bool::from(ticket.id.as_bytes().ct_eq(key.as_bytes())))?;
+        ticket.until = until;
+        Some(ticket.operator)
+    }
+    pub fn prune_watch_tickets(&mut self) {
+        let now = Instant::now();
+        self.watch_tickets.retain(|ticket| ticket.until > now);
+        if self.watch_tickets.is_empty() {
+            self.watch_desktop = None;
+        }
+    }
+    pub async fn stop_watchers(&mut self, operator_only: bool) {
+        if operator_only {
+            self.watch_tickets.retain(|ticket| ticket.operator);
+        } else {
+            self.watch_tickets.clear();
+        }
+        if let Some(mut desktop) = self.watch_desktop.take() {
+            desktop.stop().await;
         }
     }
     pub fn lease(&mut self, user: &str, id: &str) -> Result<&mut Lease> {
@@ -219,7 +290,8 @@ impl Session {
     }
     pub fn view(&mut self) -> View {
         self.expire();
-        let status = if self.lease.as_ref().is_some_and(|l| l.human) {
+        let human = self.lease.as_ref().is_some_and(|l| l.human);
+        let status = if human {
             "private"
         } else if self.record.needs_sign_in {
             "needs_sign_in"
@@ -230,12 +302,52 @@ impl Session {
         } else {
             "idle"
         };
+        let control_mode = if human {
+            "private"
+        } else if self.lease.is_some() {
+            "agent"
+        } else {
+            "none"
+        };
+        let sign_in_state = if self.record.needs_sign_in {
+            "needs_sign_in"
+        } else if self.record.check_verified {
+            if !self.record.error
+                && self.record.last_synced.is_some()
+                && self.record.last_check_result.as_deref() != Some("failed")
+            {
+                "verified"
+            } else {
+                "pending_verification"
+            }
+        } else {
+            "unverified"
+        };
+        let check_state = if self.profile.refresh_seconds > 0 {
+            if self.lease.is_some() {
+                "paused_for_control"
+            } else if self.record.needs_sign_in {
+                "paused_for_sign_in"
+            } else {
+                "active"
+            }
+        } else if !self.profile.ready_selector.is_empty() {
+            "paused"
+        } else {
+            "unconfigured"
+        };
         View {
             profile: self.profile.clone(),
             status,
             controller: self.lease.as_ref().map(|l| l.user.clone()),
             last_checked: self.record.last_checked,
             last_synced: self.record.last_synced,
+            browser_running: self.browser.is_some(),
+            control_mode,
+            sign_in_state,
+            check_state,
+            check_verified: self.record.check_verified,
+            last_check_result: self.record.last_check_result.clone(),
         }
     }
     pub fn due(&mut self, time: u64) -> bool {
@@ -295,5 +407,66 @@ mod tests {
         assert!(p.validate().is_err());
         p.refresh_seconds = 0;
         assert!(p.validate().is_ok());
+    }
+    #[tokio::test]
+    async fn view_reports_explicit_sign_in_check_and_watch_states() {
+        let mut s = Session::new(
+            Profile {
+                id: "demo".into(),
+                label: "Demo".into(),
+                url: "https://example.org".into(),
+                check_url: None,
+                refresh_seconds: 0,
+                ready_selector: String::new(),
+                programmatic: false,
+            },
+            Record::default(),
+        );
+        let initial = s.view();
+        assert_eq!(initial.control_mode, "none");
+        assert_eq!(initial.sign_in_state, "unverified");
+        assert_eq!(initial.check_state, "unconfigured");
+        assert!(!initial.browser_running);
+
+        s.profile.ready_selector = "#account".into();
+        assert_eq!(s.view().check_state, "paused");
+
+        s.profile.refresh_seconds = 900;
+        s.record.check_verified = true;
+        assert_eq!(s.view().sign_in_state, "pending_verification");
+        assert_eq!(s.view().check_state, "active");
+
+        s.record.last_synced = Some(now());
+        assert_eq!(s.view().sign_in_state, "verified");
+
+        s.record.needs_sign_in = true;
+        assert_eq!(s.view().sign_in_state, "needs_sign_in");
+        assert_eq!(s.view().check_state, "paused_for_sign_in");
+
+        s.lease = Some(Lease::new("operator", true));
+        let private_view = s.view();
+        assert_eq!(private_view.control_mode, "private");
+        assert_eq!(private_view.sign_in_state, "needs_sign_in");
+        assert_eq!(private_view.check_state, "paused_for_control");
+
+        s.lease = Some(Lease::new("agent", false));
+        assert_eq!(s.view().control_mode, "agent");
+
+        let op_ticket = s.issue_watch_ticket(true, None);
+        assert_eq!(s.issue_watch_ticket(true, Some(&op_ticket)), op_ticket);
+        let agent_ticket = s.issue_watch_ticket(false, None);
+        assert_eq!(s.authorize_watch_ticket(&op_ticket), Some(true));
+        assert_eq!(s.authorize_watch_ticket(&agent_ticket), Some(false));
+        assert_eq!(s.authorize_watch_ticket("unknown"), None);
+        for _ in 0..18 {
+            s.issue_watch_ticket(false, None);
+        }
+        assert!(s.watch_tickets.len() <= 16);
+        let op_ticket = s.issue_watch_ticket(true, None);
+        s.stop_watchers(true).await;
+        assert_eq!(s.authorize_watch_ticket(&op_ticket), Some(true));
+        assert_eq!(s.watch_tickets.len(), 1);
+        s.stop_watchers(false).await;
+        assert!(s.watch_tickets.is_empty());
     }
 }
