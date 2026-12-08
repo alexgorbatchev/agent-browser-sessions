@@ -17,6 +17,7 @@
 
 - The server owns Chromium, the account cookies, and the profile volume. Each browser runs on its own virtual display. Private control opens a live Selkies stream of that same browser, with direct keyboard and mouse input. Protect backups of this volume like the accounts it contains.
 - The standing grant survives jobs and service restarts. Each lease must be renewed within 90 seconds, with a maximum of one hour for an agent and 30 minutes for private control. The server rejects stale leases. The operator can preview sessions that await sign-in. Agents regain access after the operator completes sign-in and releases control. During private control, only the active controller can see the browser.
+- The dashboard remembers the access token and filter in the current browser tab. Reloading restores the current view and reconnects private control if its lease is still valid. **Disconnect** clears the tab's connection and abandons private control. Closing the tab stops renewal, so the lease expires within 90 seconds.
 - The optional scheduled check runs when the browser is free. Choose a ready selector specific to the signed-in account. A scheduled visit can keep an idle login active on sites that permit it. Sites can still expire or revoke a login and demand MFA. The remote viewer supports web forms. Sign-in that requires a physical security key or a native device prompt needs a compatible alternative offered by the site.
 - Profile URLs use public HTTPS on port 443. Agent navigation and page reads are scoped to the configured origin. Granting input allows actions with the account's website permissions, including submitting forms.
 
@@ -31,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.3.tar.gz | tar xz
-cd agent-browser-sessions-0.1.3
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.4.tar.gz | tar xz
+cd agent-browser-sessions-0.1.4
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.3`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.4`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 

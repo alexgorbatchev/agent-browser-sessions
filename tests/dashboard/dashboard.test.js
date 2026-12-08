@@ -40,7 +40,7 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
   });
   const sessions = structuredClone(initial);
   const state = {commands: [], thumbnails: [], watched: [], desktopLoads: 0, badList: false,
-    blockedRelease: false, revoked: false, lease: null, renewals: 0};
+    blockedRelease: false, revoked: false, lease: null, renewals: 0, takeovers: 0, badAuth: false};
   const frame = await page.screenshot();
   await context.route("http://dashboard.test/**", async route => {
     const request = route.request();
@@ -58,7 +58,10 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
     }
     if (request.headers().authorization !== "Bearer fixture-token" || state.revoked)
       return route.fulfill({status: 401, json: {error: "Invalid access token."}});
-    if (path === "/api/whoami") return route.fulfill({json: {role, name: "Test delegate"}});
+    if (path === "/api/whoami") {
+      if (state.badAuth) return route.fulfill({status: 503, json: {error: "Try again later"}});
+      return route.fulfill({json: {role, name: "Test delegate"}});
+    }
     if (path === "/api/sessions") {
       if (request.method() === "POST") {
         const item = request.postDataJSON();
@@ -81,6 +84,7 @@ async function fixture(t, {role = "operator", initial = []} = {}) {
       });
     }
     if (op === "takeover") {
+      state.takeovers++;
       session.status = "private";
       session.controller = "Test operator";
       state.lease = "private-test-lease";
@@ -221,4 +225,70 @@ test("renews the viewer without reloading and removes it when the lease expires"
   await page.clock.fastForward(20000);
   await page.getByText("Watch only").waitFor();
   assert.equal(await page.locator("#desktop").getAttribute("src"), null);
+});
+
+test("reload restores the filter and watch view until disconnect", async t => {
+  const {page, connect} = await fixture(t, {initial: profiles});
+  await connect();
+  const filter = page.getByRole("searchbox");
+  const active = page.getByRole("link").filter({hasText: "Active account"});
+  await filter.fill("Active");
+  await page.reload();
+  await active.waitFor();
+  assert.equal(await filter.inputValue(), "Active");
+  assert.equal(await page.locator(".card").count(), 1);
+  await active.click();
+  await page.getByAltText("Browser viewport").waitFor();
+  await page.reload();
+  await page.getByAltText("Browser viewport").waitFor();
+  assert.equal(await page.locator("h1:visible").textContent(), "Active account");
+  await page.getByRole("button", {name: "Disconnect"}).click();
+  await page.reload();
+  await page.getByLabel("Browser sessions access token").waitFor();
+});
+
+test("reload reopens private control only while the same lease is valid", async t => {
+  const {page, connect, sessions, state} = await fixture(t, {initial: profiles});
+  await connect();
+  await page.getByRole("link").filter({hasText: "Private account"}).click();
+  await page.getByRole("button", {name: "Take control"}).click();
+  const viewer = page.frameLocator("#desktop").getByText("Remote browser");
+  await viewer.waitFor();
+  const lease = state.lease;
+  await page.reload();
+  await viewer.waitFor();
+  assert.equal(state.lease, lease);
+  assert.equal(state.takeovers, 1);
+  assert.equal(state.renewals, 1);
+  assert.equal(state.desktopLoads, 2);
+  await page.getByRole("button", {name: "Release control"}).waitFor();
+
+  state.lease = null;
+  sessions[2].status = "needs_sign_in";
+  await page.reload();
+  await page.getByText("Private control is no longer available.").waitFor();
+  await page.getByRole("button", {name: "Take control"}).waitFor();
+  assert.equal(await page.locator("#desktop").getAttribute("src"), null);
+  assert.equal(state.takeovers, 1);
+  assert.equal(state.desktopLoads, 2);
+});
+
+test("transient startup failure preserves the connection and revocation clears it", async t => {
+  const {page, connect, state} = await fixture(t, {initial: profiles});
+  await connect();
+  const active = page.getByRole("link").filter({hasText: "Active account"});
+  await active.waitFor();
+  state.badAuth = true;
+  await page.reload();
+  await page.getByText("Try again later").waitFor();
+  state.badAuth = false;
+  await page.reload();
+  await active.waitFor();
+  state.revoked = true;
+  await page.reload();
+  await page.getByText("Invalid access token.").waitFor();
+  state.revoked = false;
+  await page.reload();
+  await page.getByLabel("Browser sessions access token").waitFor();
+  assert.equal(await active.count(), 0);
 });

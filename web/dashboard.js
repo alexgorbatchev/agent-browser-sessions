@@ -4,6 +4,7 @@ const names = {
   needs_sign_in: "Needs sign-in", error: "Check failed",
 };
 const priorities = {needs_sign_in: 0, error: 1, active: 2, private: 3, idle: 4};
+const tabKey = "browser-sessions.dashboard";
 let token = "";
 let role = "";
 let sessions = [];
@@ -20,6 +21,21 @@ const selected = () => location.hash.match(/^#\/sessions\/([a-zA-Z0-9_-]+)$/)?.[
 const base = id => "/api/sessions/" + encodeURIComponent(id);
 const label = state => names[state] ?? "Unknown";
 const masked = state => state === "private" || (state === "needs_sign_in" && role !== "operator");
+
+function readTab() {
+  try {
+    return JSON.parse(sessionStorage.getItem(tabKey)) ?? {};
+  } catch { return {}; }
+}
+
+function saveTab() {
+  try {
+    if (role) sessionStorage.setItem(tabKey, JSON.stringify({token, control, filter: $("filter").value}));
+    else sessionStorage.removeItem(tabKey);
+  } catch {
+    // Live use still works when browser storage is unavailable.
+  }
+}
 
 function message(id, text = "") {
   $(id).textContent = text;
@@ -69,7 +85,10 @@ function displayFrame(container, snapshot, alt) {
 
 function revokeUI() {
   clearInterval(renewalTimer);
-  control = null;
+  if (control) {
+    control = null;
+    saveTab();
+  }
   clearFrame($("stage"));
   $("desktop").hidden = true;
   $("desktop").removeAttribute("src");
@@ -82,7 +101,7 @@ function abandon() {
   return request(base(lease.id) + "/abandon", {method: "POST", body: {}, lease: lease.key, keepalive: true});
 }
 
-function signedOut() {
+function signedOut({forget = true} = {}) {
   revision++;
   stopPolling();
   revokeUI();
@@ -93,11 +112,30 @@ function signedOut() {
   listError = "";
   role = "";
   token = "";
+  $("filter").value = "";
+  if (forget) saveTab();
   $("auth").hidden = false;
   $("sign-out").hidden = $("overview").hidden = $("detail").hidden = true;
   $("credential").value = "";
   $("credential").focus();
   if ($("create-dialog").open) $("create-dialog").close();
+}
+
+function showControl(lease) {
+  const {id, key} = lease;
+  control = lease;
+  saveTab();
+  $("desktop").src = "/desktop/" + encodeURIComponent(id) + "/";
+  renewalTimer = setInterval(async () => {
+    if (document.hidden) return;
+    try { await request(base(id) + "/renew", {method: "POST", body: {}, lease: key}); }
+    catch (error) {
+      if (control !== lease) return;
+      revokeUI();
+      report(error);
+      void update();
+    }
+  }, 20000);
 }
 
 function report(error) {
@@ -270,31 +308,63 @@ function route() {
   void refreshDetailFrame();
 }
 
-$("connect").addEventListener("submit", async event => {
-  event.preventDefault();
-  token = $("credential").value;
-  $("credential").value = "";
+async function connect(credential, saved = {}) {
+  token = credential;
   try {
     const who = await request("/api/whoami");
+    const lease = saved.control;
+    let restore = false;
+    let notice = "";
+    if (who.role === "operator" && lease && lease.id === selected()) {
+      try {
+        await request(base(lease.id) + "/renew", {method: "POST", body: {}, lease: lease.key});
+        restore = lease.id === selected();
+      } catch (error) {
+        if (![403, 404, 409].includes(error.status)) throw error;
+        notice = "Private control is no longer available.";
+      }
+    }
     role = who.role;
-    message("notice");
+    $("filter").value = saved.filter ?? "";
+    if (restore) showControl(lease);
+    else saveTab();
+    message("notice", notice);
     $("auth").hidden = true;
     $("sign-out").hidden = false;
     route();
-  } catch (error) { signedOut(); report(error); }
+  } catch (error) {
+    signedOut({forget: !saved.token || error.status === 401});
+    message("notice", error.message);
+  }
+}
+
+$("connect").addEventListener("submit", async event => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector("button");
+  const credential = $("credential").value;
+  $("credential").value = "";
+  submit.disabled = true;
+  try { await connect(credential); }
+  finally { submit.disabled = false; }
 });
 $("sign-out").onclick = () => {
   void abandon().catch(() => {});
   signedOut();
   message("notice");
 };
-$("filter").oninput = overview;
+$("filter").oninput = () => {
+  saveTab();
+  overview();
+};
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {
   startPolling();
   if (!document.hidden) void update();
 });
-window.addEventListener("pagehide", () => { void abandon().catch(() => {}); });
+// Unloading also happens on reload. Closed tabs stop renewing and expire server-side.
+window.addEventListener("pageshow", event => {
+  if (event.persisted) location.reload();
+});
 
 $("control").onclick = async () => {
   const id = selected();
@@ -316,18 +386,7 @@ $("control").onclick = async () => {
         await request(base(id) + "/abandon", {method: "POST", body: {}, lease: lease.key});
         return;
       }
-      control = lease;
-      $("desktop").src = "/desktop/" + encodeURIComponent(id) + "/";
-      renewalTimer = setInterval(async () => {
-        if (document.hidden) return;
-        try { await request(base(id) + "/renew", {method: "POST", body: {}, lease: lease.key}); }
-        catch (error) {
-          if (control !== lease) return;
-          revokeUI();
-          report(error);
-          void update();
-        }
-      }, 20000);
+      showControl(lease);
     }
     await update();
     detail(sessions.find(s => s.id === selected()));
@@ -375,4 +434,6 @@ $("create-session").onsubmit = async event => {
   } finally { submit.disabled = false; }
 };
 
-signedOut();
+const saved = readTab();
+if (saved.token) void connect(saved.token, saved);
+else signedOut();
