@@ -171,7 +171,7 @@ pub async fn setup_check(
         session.record = record;
         return Err(error);
     }
-    session.thumb = None;
+    session.invalidate_thumb();
     Ok(Json(session.view()))
 }
 
@@ -243,7 +243,7 @@ async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json
     if human {
         s.stop_watchers(false).await;
         s.lease = None;
-        s.thumb = None;
+        s.invalidate_thumb();
         s.record.needs_sign_in = true;
         st.save(&s).await?;
     }
@@ -320,9 +320,17 @@ pub async fn release(
             s.record.last_check_result = Some("unverified_selector".into());
         }
         st.save(&s).await?;
+        if let Some(b) = s.browser.as_ref()
+            && let Ok(bytes) = b.screenshot(true).await
+        {
+            let bytes = Bytes::from(bytes);
+            let captured = st.save_thumbnail(&s.profile.id, &bytes).await;
+            s.set_thumb(captured, bytes);
+        }
+    } else {
+        s.invalidate_thumb();
     }
     s.lease = None;
-    s.thumb = None;
     Ok(Json(s.view()))
 }
 pub async fn abandon(
@@ -338,7 +346,7 @@ pub async fn abandon(
     }
     s.record.needs_sign_in = true;
     s.stop_watchers(true).await;
-    s.thumb = None;
+    s.invalidate_thumb();
     st.save(&s).await?;
     s.lease = None;
     Ok(Json(s.view()))
@@ -352,7 +360,7 @@ async fn ensure_page(st: &Shared, s: &mut Session, page: &crate::browser::Page) 
         s.record.last_checked = Some(now());
         s.record.last_check_result = Some("needs_sign_in".into());
         s.stop_watchers(true).await;
-        s.thumb = None;
+        s.invalidate_thumb();
         if !s.lease.as_ref().is_some_and(|l| l.human) {
             s.lease = None;
         }
@@ -392,7 +400,7 @@ pub async fn action(
         ));
     }
     s.last_used = Instant::now();
-    s.thumb = None;
+    s.invalidate_thumb();
     let selector = s.profile.ready_selector.clone();
     let origin = s.profile.origin();
     if matches!(cmd, Action::Challenge) {
@@ -497,7 +505,7 @@ pub async fn visual_action(
     let page = browser.page(&selector).await?;
     ensure_page(&st, &mut session, &page).await?;
     session.lease(&principal.name, lease_id)?;
-    session.thumb = None;
+    session.invalidate_thumb();
     Ok(Json(json!({"png": STANDARD.encode(screenshot)})))
 }
 
@@ -526,8 +534,9 @@ pub async fn set_programmatic(
             session.profile.programmatic = previous;
             return Err(error);
         }
-        session.thumb = None;
+        session.invalidate_thumb();
         session.stop_watchers(false).await;
+        session.opened_at = None;
         if let Some(browser) = session.browser.take() {
             browser.close().await;
         }
@@ -572,7 +581,7 @@ pub async fn programmatic_action(
         return Err(bad("renew the lease before using programmatic tools"));
     }
     session.last_used = Instant::now();
-    session.thumb = None;
+    session.invalidate_thumb();
     let browser = session.browser.as_ref().ok_or_else(fail)?;
     let result = tokio::time::timeout(remaining, browser.agent_browser(lease_id, action))
         .await
@@ -639,13 +648,13 @@ async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Resp
         return Err(private());
     }
     if small
-        && let Some((at, bytes)) = &s.thumb
-        && (at.elapsed() < Duration::from_secs(1) || s.browser.is_none())
+        && let Some(thumb) = &s.thumb
+        && (s.browser.is_none()
+            || thumb
+                .cached_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1)))
     {
-        return Ok(image(
-            bytes.clone(),
-            now().saturating_sub(at.elapsed().as_secs()),
-        ));
+        return Ok(image(thumb.bytes.clone(), thumb.captured));
     }
     if sign_in_preview {
         s.open(&st.dir, st.proxy).await?;
@@ -664,7 +673,9 @@ async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Resp
         ensure_page(st, &mut s, &page).await?;
     }
     if small {
-        s.thumb = Some((Instant::now(), bytes.clone()));
+        let captured = st.save_thumbnail(&s.profile.id, &bytes).await;
+        s.set_thumb(captured, bytes.clone());
+        return Ok(image(bytes, captured));
     }
     Ok(image(bytes, now()))
 }

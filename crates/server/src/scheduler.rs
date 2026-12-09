@@ -3,7 +3,11 @@ use crate::{
     session::{Session, now},
     store::Shared,
 };
+use axum::body::Bytes;
 use std::time::Duration;
+
+const WAKE_CAPTURE_DELAY: Duration = Duration::from_secs(30);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn run(st: Shared) {
     let hook = std::env::var("SESSIONS_NOTIFICATION_WEBHOOK")
@@ -79,9 +83,36 @@ pub async fn run(st: Shared) {
                             s.record.last_check_result = Some("failed".into());
                         }
                     }
-                    s.thumb = None;
+                    if let Some(b) = s.browser.as_ref()
+                        && let Ok(Ok(bytes)) =
+                            tokio::time::timeout(CAPTURE_TIMEOUT, b.screenshot(true)).await
+                    {
+                        let bytes = Bytes::from(bytes);
+                        let captured = st.save_thumbnail(&s.profile.id, &bytes).await;
+                        s.set_thumb(captured, bytes);
+                    } else {
+                        s.invalidate_thumb();
+                    }
                     if st.save(&s).await.is_err() {
                         eprintln!("could not persist scheduled check");
+                    }
+                });
+            } else if s.lease.is_none()
+                && !s.wake_captured
+                && s.browser.is_some()
+                && s.opened_at
+                    .is_some_and(|at| at.elapsed() >= WAKE_CAPTURE_DELAY)
+            {
+                s.wake_captured = true;
+                let st = st.clone();
+                tokio::spawn(async move {
+                    if let Some(b) = s.browser.as_ref()
+                        && let Ok(Ok(bytes)) =
+                            tokio::time::timeout(CAPTURE_TIMEOUT, b.screenshot(true)).await
+                    {
+                        let bytes = Bytes::from(bytes);
+                        let captured = st.save_thumbnail(&s.profile.id, &bytes).await;
+                        s.set_thumb(captured, bytes);
                     }
                 });
             } else if s.lease.is_none()
@@ -89,8 +120,17 @@ pub async fn run(st: Shared) {
                 && s.last_used.elapsed() > Duration::from_secs(600)
                 && let Some(b) = s.browser.take()
             {
+                s.opened_at = None;
+                let st = st.clone();
                 tokio::spawn(async move {
                     s.stop_watchers(false).await;
+                    if let Ok(Ok(bytes)) =
+                        tokio::time::timeout(CAPTURE_TIMEOUT, b.screenshot(true)).await
+                    {
+                        let bytes = Bytes::from(bytes);
+                        let captured = st.save_thumbnail(&s.profile.id, &bytes).await;
+                        s.set_thumb(captured, bytes);
+                    }
                     b.close().await;
                     drop(s)
                 });

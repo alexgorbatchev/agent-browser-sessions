@@ -20,7 +20,7 @@ use axum::{
     middleware,
     routing::{get, get_service, post},
 };
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, time::Duration};
 use store::{Shared, Store};
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -164,6 +164,11 @@ async fn main() -> Result<()> {
         session.stop_watchers(false).await;
         session.lease = None;
         if let Some(b) = session.browser.take() {
+            if let Ok(Ok(bytes)) =
+                tokio::time::timeout(Duration::from_secs(2), b.screenshot(true)).await
+            {
+                let _ = st.save_thumbnail(&session.profile.id, &bytes).await;
+            }
             b.close().await;
         }
     }

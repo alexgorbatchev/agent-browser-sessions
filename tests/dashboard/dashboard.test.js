@@ -497,7 +497,7 @@ test("shows locked and idle states clearly on detail view", async t => {
 });
 
 test("gateway-authenticated dashboard opens without a token prompt, supports watch and control, and prompts reload on expiry", async t => {
-  const {page, state} = await fixture(t, {initial: profiles, gateway: true});
+  const {page, sessions, state} = await fixture(t, {initial: profiles, gateway: true});
   const active = page.getByRole("link").filter({hasText: "Active account"});
   await active.locator("img").waitFor();
   assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
@@ -514,6 +514,13 @@ test("gateway-authenticated dashboard opens without a token prompt, supports wat
   assert.equal(state.renewals, 1);
   await page.getByRole("button", {name: "Release control"}).click();
   await page.getByText("Watching").waitFor();
+  await page.getByRole("link", {name: "All sessions"}).click();
+  const idleCard = page.getByRole("link").filter({hasText: "Idle account"});
+  await idleCard.waitFor();
+  await t.waitFor(() => assert.ok(state.thumbnails.includes("idle")), {timeout: 3000});
+  const refreshed = page.waitForRequest(request => request.url().includes("/sessions/idle/thumbnail"));
+  sessions[1].last_checked = 1700000900;
+  await refreshed;
   state.revoked = true;
   await page.reload();
   await page.getByText("Reload this page to reconnect through your identity provider.").waitFor();

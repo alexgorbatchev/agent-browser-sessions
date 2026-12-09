@@ -312,6 +312,10 @@ def run(tmp):
         assert request("/api/sessions/offline")["last_synced"] is None
         assert session("")["last_synced"]
     with running(env):
+        assert request("/api/sessions/healthy")["browser_running"] is False
+        persisted_headers = {}
+        persisted_thumb = request("/api/sessions/healthy/thumbnail", capture_headers=persisted_headers)
+        assert persisted_thumb.startswith(b"\x89PNG") and persisted_headers.get("x-frame-captured-at")
         assert request("/api/sessions/new-profile", token=PROVISIONER)["status"] == "needs_sign_in"
         setup_path = "/api/sessions/new-profile"
         handoff_path = "/sign-in" + setup_path

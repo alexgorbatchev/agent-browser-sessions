@@ -298,9 +298,12 @@ function renderCard(session) {
   view.card.querySelector(".card-check").textContent = cardCheckHint(session);
   view.card.querySelector("h2").textContent = session.label;
   view.card.querySelector("p").textContent = session.controller || session.id;
-  if (session.status !== view.state) {
+  const running = browserRunning(session);
+  if (session.status !== view.state || session.last_checked !== view.checked || running !== view.running) {
     view.sampled = false;
     view.state = session.status;
+    view.checked = session.last_checked;
+    view.running = running;
   }
   if (masked(session.status)) clearFrame(view.preview);
   view.preview.querySelector("span").textContent = session.status === "private" ? "Locked in private control"

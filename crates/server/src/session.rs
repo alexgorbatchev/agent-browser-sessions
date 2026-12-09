@@ -178,6 +178,11 @@ pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_check_result: Option<String>,
 }
+pub struct Thumbnail {
+    pub captured: u64,
+    pub cached_at: Option<Instant>,
+    pub bytes: axum::body::Bytes,
+}
 pub struct Session {
     pub profile: Profile,
     pub record: Record,
@@ -185,7 +190,9 @@ pub struct Session {
     pub browser: Option<Browser>,
     pub watch_desktop: Option<Desktop>,
     watch_tickets: Vec<WatchTicket>,
-    pub thumb: Option<(Instant, axum::body::Bytes)>,
+    pub thumb: Option<Thumbnail>,
+    pub opened_at: Option<Instant>,
+    pub wake_captured: bool,
     pub last_used: Instant,
 }
 impl Session {
@@ -198,13 +205,27 @@ impl Session {
             watch_desktop: None,
             watch_tickets: Vec::new(),
             thumb: None,
+            opened_at: None,
+            wake_captured: false,
             last_used: Instant::now(),
+        }
+    }
+    pub fn set_thumb(&mut self, captured: u64, bytes: axum::body::Bytes) {
+        self.thumb = Some(Thumbnail {
+            captured,
+            cached_at: Some(Instant::now()),
+            bytes,
+        });
+    }
+    pub fn invalidate_thumb(&mut self) {
+        if let Some(thumb) = &mut self.thumb {
+            thumb.cached_at = None;
         }
     }
     pub fn expire(&mut self) {
         if self.lease.as_ref().is_some_and(|l| !l.valid()) {
             self.lease = None;
-            self.thumb = None;
+            self.invalidate_thumb();
         }
     }
     pub fn issue_watch_ticket(&mut self, operator: bool, existing: Option<&str>) -> String {
@@ -271,7 +292,8 @@ impl Session {
             && let Some(browser) = self.browser.take()
         {
             browser.close().await;
-            self.thumb = None;
+            self.opened_at = None;
+            self.invalidate_thumb();
         }
         if self.browser.is_none() {
             let browser = Browser::launch_profile(
@@ -285,6 +307,9 @@ impl Session {
                 return Err(e);
             }
             self.browser = Some(browser);
+            self.opened_at = Some(Instant::now());
+            self.wake_captured = false;
+            self.invalidate_thumb();
         }
         Ok(self.browser.as_ref().expect("browser started"))
     }

@@ -1,15 +1,19 @@
 use crate::{
     access::{Access, Error, Principal, Result, bad},
-    session::{Profile, Record, Session, View},
+    session::{Profile, Record, Session, Thumbnail, View, now},
 };
 use anyhow::Context;
-use axum::http::{HeaderMap, StatusCode};
+use axum::{
+    body::Bytes,
+    http::{HeaderMap, StatusCode},
+};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::UNIX_EPOCH,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, Semaphore};
 pub type Shared = Arc<Store>;
@@ -55,6 +59,8 @@ impl Store {
             .context("another service instance owns this data directory")?;
         let configs = dir.join("sessions");
         tokio::fs::create_dir_all(&configs).await?;
+        let thumbnails = dir.join("thumbnails");
+        tokio::fs::create_dir_all(&thumbnails).await?;
         let mut files = tokio::fs::read_dir(configs).await?;
         let mut sessions = BTreeMap::new();
         while let Some(f) = files.next_entry().await? {
@@ -70,10 +76,10 @@ impl Store {
                 "profile filename mismatch"
             );
             let record: Record = serde_json::from_value(val["record"].clone())?;
-            sessions.insert(
-                profile.id.clone(),
-                Entry::new(Session::new(profile, record)),
-            );
+            let mut session = Session::new(profile, record);
+            session.thumb =
+                load_thumbnail(&thumbnails.join(format!("{}.png", session.profile.id))).await;
+            sessions.insert(session.profile.id.clone(), Entry::new(session));
         }
         Ok(Arc::new(Self {
             access,
@@ -94,6 +100,13 @@ impl Store {
             .to_string()
             .into_bytes();
         atomic_write(&path, bytes).await.map_err(|_| io_error())
+    }
+    pub async fn save_thumbnail(&self, id: &str, bytes: &[u8]) -> u64 {
+        let path = self.dir.join("thumbnails").join(format!("{id}.png"));
+        if atomic_write(&path, bytes.to_vec()).await.is_err() {
+            eprintln!("could not persist thumbnail for {id}");
+        }
+        now()
     }
     pub async fn create(
         &self,
@@ -139,6 +152,24 @@ impl Store {
             .ok_or_else(nf)?;
         Ok(handle.lock_owned().await)
     }
+}
+async fn load_thumbnail(path: &Path) -> Option<Thumbnail> {
+    let bytes = tokio::fs::read(path).await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let captured = tokio::fs::metadata(path)
+        .await
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or_else(now);
+    Some(Thumbnail {
+        captured,
+        cached_at: None,
+        bytes: Bytes::from(bytes),
+    })
 }
 async fn atomic_write(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
