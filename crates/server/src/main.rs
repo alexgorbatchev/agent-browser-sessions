@@ -50,6 +50,7 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         )
         .route("/api/sessions/{id}/thumbnail", get(thumbnail))
         .route("/api/sessions/{id}/watch", get(watch))
+        .route("/api/sessions/{id}/frame", get(frame_view))
         .route("/watch/{id}/ticket", post(watch_desktop));
     if let Some(gateway) = gateway {
         let index = || get_service(ServeFile::new(web.join("index.html")));

@@ -4,7 +4,7 @@ description: Use when operating Agent Browser Sessions to manage persistent brow
 author: alexgorbatchev
 metadata:
   created_on: "2026-12-07 14:07"
-  last_modified: "2026-12-09 12:29"
+  last_modified: "2026-12-09 14:21"
   status: current
 ---
 
@@ -17,7 +17,7 @@ Set `BROWSER_SESSIONS_URL` to the service's HTTP(S) base URL (default `http://12
 
 For account setup with a provisioning grant, run `provision ID --label NAME --url URL`. Reuse the ID on retry. When the profile needs sign-in, share its `sign_in_url` and wait for the person to finish in the private browser. Acquire a lease, navigate to a read-only account page on that origin, then use `check-candidates ID` to identify a signed-in control. Run `enable-checks ID URL SELECTOR`. If verification fails, try another relevant candidate. Report success only after the response confirms a 15-minute check interval. If the link is unavailable or no candidate verifies, report that to the user. Release the lease.
 
-MCP clients launch `agent-browser-sessions mcp` with a scoped agent credential, or connect to the deployment's authenticated Streamable HTTP endpoint. Acquire with `acquire_session`, prefer `programmatic_browser_action` for accessibility snapshots and element reference clicks (enabled by default unless disabled on the profile) alongside `browser_action` for page reads, same-origin navigation, and selector clicks/fills. Use `visual_browser_action` (`{"kind":"screenshot"}` and pixel coordinates) only when your client renders native MCP image blocks; desktop input requires `allow_visual_input` and `allow_input`. Renew and release with `renew_session` and `release_session`.
+MCP clients launch `agent-browser-sessions mcp` with a scoped agent credential, or connect to the deployment's authenticated Streamable HTTP endpoint. Acquire with `acquire_session` (which returns `lease_id` plus a lease-bound read-only `view_token` and `frame_url`), prefer `programmatic_browser_action` for accessibility snapshots and element reference clicks (enabled by default unless disabled on the profile) alongside `browser_action` for page reads, same-origin navigation, and selector clicks/fills. When you need a screenshot without pulling base64 into context, download raw `image/png` from `frame_url` using `Authorization: Bearer <view_token>`. Use `visual_browser_action` for bounded desktop coordinate clicks, scroll, keys, or text (requires `allow_visual_input` and `allow_input`). Renew and release with `renew_session` and `release_session`.
 
 If you see a sign-in screen or a human verification prompt, stop input and call `request_sign_in`. If the broker has already fenced the lease, use `get_session` to get the private handoff link. Share it with the operator and acquire a new lease after they return control. For verified checks, use `read_account_page` to find candidates, `enable_login_checks` to verify a candidate and `disable_login_checks` to pause checks when authorized.
 

@@ -72,6 +72,11 @@ pub async fn provision(
     Ok((status, Json(with_sign_in_url(&st, &profile)?)))
 }
 
+fn frame_url(st: &Shared, id: &str) -> Option<String> {
+    let mut link = st.sign_in_base.as_ref()?.clone();
+    link.set_path(&format!("/api/sessions/{id}/frame"));
+    Some(link.into())
+}
 fn with_sign_in_url(st: &Shared, view: &View) -> Result<Value> {
     let mut output = serde_json::to_value(view).map_err(|_| fail())?;
     if let Some(base) = &st.sign_in_base {
@@ -255,7 +260,7 @@ async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json
         ensure_page(st, &mut s, &page).await?;
     }
     let lease = Lease::new(&p.name, human);
-    let receipt = lease.receipt();
+    let receipt = lease.receipt(frame_url(st, id));
     s.lease = Some(lease);
     Ok(Json(receipt))
 }
@@ -269,7 +274,7 @@ pub async fn renew(
     let lease = s.lease(&p.name, lease_header(&h)?)?;
     lease.renew();
     let human = lease.human;
-    let receipt = lease.receipt();
+    let receipt = lease.receipt(frame_url(&st, &id));
     if human {
         Ok((
             [(header::SET_COOKIE, desktop::cookie(&id, &receipt.lease_id)?)],
@@ -607,6 +612,43 @@ pub async fn watch(
     Path(id): Path<String>,
 ) -> Result<Response> {
     frame(&st, &h, &id, false).await
+}
+pub async fn frame_view(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let denied = || Error(StatusCode::UNAUTHORIZED, "valid lease view token required");
+    let token = h
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(denied)?;
+    let handle = st
+        .sessions
+        .read()
+        .await
+        .get(&id)
+        .map(|entry| entry.session.clone())
+        .ok_or_else(denied)?;
+    let mut s = handle.lock_owned().await;
+    s.expire();
+    if s.record.needs_sign_in
+        || !s
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.matches_view_token(token))
+    {
+        return Err(denied());
+    }
+    let b = s.browser.as_ref().ok_or_else(fail)?;
+    let page = b.page(&s.profile.ready_selector).await?;
+    ensure_page(&st, &mut s, &page).await?;
+    let b = s.browser.as_ref().ok_or_else(fail)?;
+    let bytes = Bytes::from(b.screenshot(false).await?);
+    let page = b.page(&s.profile.ready_selector).await?;
+    ensure_page(&st, &mut s, &page).await?;
+    Ok(image(bytes, now()))
 }
 pub async fn watch_desktop(
     State(st): State<Shared>,

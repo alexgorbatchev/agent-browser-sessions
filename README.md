@@ -32,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.21.tar.gz | tar xz
-cd agent-browser-sessions-0.1.21
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.22.tar.gz | tar xz
+cd agent-browser-sessions-0.1.22
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.21`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.22`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 
@@ -118,7 +118,7 @@ With external auth configured, opening `/` loads the full operator dashboard dir
 
 ## MCP clients
 
-Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. Acquire a session before using `visual_browser_action`. Start with `{"kind":"screenshot"}` and use the returned PNG coordinates for click and scroll. The tool also supports unmodified keys and text. Desktop input requires both `allow_input` and `allow_visual_input`. Visual control needs one open tab. The broker connects to that browser's private VNC socket and exposes the resulting image through MCP.
+Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. Acquiring an agent lease returns `lease_id` plus an ephemeral, read-only `view_token` and `frame_url` (`GET /api/sessions/ID/frame` with `Authorization: Bearer <view_token>`) for downloading raw PNG frames without exposing standing credentials or pulling base64 into model context. The `view_token` is valid only for that session while the lease is active and stops working on release, expiry, operator takeover, or sign-in challenge. Desktop input via `visual_browser_action` requires both `allow_input` and `allow_visual_input` and a single open page tab.
 
 When a site requests sign-in or human verification, pause with `request_sign_in` and give the operator its private link. If the broker has already paused the session, `get_session` returns the link. The operator controls the same browser in the dashboard. The agent acquires a fresh lease after the operator releases control.
 

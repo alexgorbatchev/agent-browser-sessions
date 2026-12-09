@@ -220,7 +220,14 @@ def run(tmp):
         request("/api/sessions/offline/acquire", {}, status=502)
         session("/takeover", {}, READER, status=403)
         assert request("/api/sessions/orders/programmatic", {"enabled": False}, method="PUT")["programmatic"] is False
-        lease = session("/acquire", {}, READER)["lease_id"]
+        lease_receipt = session("/acquire", {}, READER)
+        lease = lease_receipt["lease_id"]
+        view_token = lease_receipt["view_token"]
+        assert lease_receipt["frame_url"] == ORIGIN + "/api/sessions/orders/frame"
+        assert request("/api/sessions/orders/frame", token=view_token).startswith(b"\x89PNG")
+        request("/api/sessions/orders/frame", token=None, status=401)
+        request("/api/sessions/orders/frame", token=ADMIN, status=401)
+        request("/api/sessions/second/frame", token=view_token, status=401)
         click = {"kind": "click", "x": 20, "y": 20}
         session("/visual", click, READER, lease, status=403)
         session("/programmatic", {"kind": "snapshot"}, READER, lease, status=400)
@@ -251,6 +258,7 @@ def run(tmp):
         with watch_socket(env["SESSIONS_BIND"], watch_ticket):
             pass
         session("/release", {}, READER, lease)
+        request("/api/sessions/orders/frame", token=view_token, status=401)
         session("/renew", {}, READER, lease, status=409)
         lease = session("/acquire", {}, EDITOR)["lease_id"]
         session("/visual", click, EDITOR, lease, status=403)

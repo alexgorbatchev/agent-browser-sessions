@@ -122,6 +122,7 @@ pub struct Lease {
     pub user: String,
     pub human: bool,
     pub desktop: Option<Desktop>,
+    view_token: Option<String>,
     until: Instant,
     max: Instant,
 }
@@ -130,16 +131,23 @@ pub struct Receipt {
     pub lease_id: String,
     expires_at: u64,
     max_until: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_url: Option<String>,
 }
 impl Lease {
     pub fn new(user: &str, human: bool) -> Self {
         let start = Instant::now();
         let max = start + Duration::from_secs(if human { 1800 } else { 3600 });
+        let view_token =
+            (!human).then(|| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
         Self {
             id: Uuid::new_v4().to_string(),
             user: user.to_owned(),
             human,
             desktop: None,
+            view_token,
             until: start + Duration::from_secs(90),
             max,
         }
@@ -153,13 +161,23 @@ impl Lease {
     pub fn renew(&mut self) {
         self.until = (Instant::now() + Duration::from_secs(90)).min(self.max)
     }
-    pub fn receipt(&self) -> Receipt {
+    pub fn matches_view_token(&self, candidate: &str) -> bool {
+        !self.human
+            && self.valid()
+            && self
+                .view_token
+                .as_deref()
+                .is_some_and(|token| bool::from(token.as_bytes().ct_eq(candidate.as_bytes())))
+    }
+    pub fn receipt(&self, frame_url: Option<String>) -> Receipt {
         let at = Instant::now();
         let stamp = now();
         Receipt {
             lease_id: self.id.clone(),
             expires_at: stamp + self.until.saturating_duration_since(at).as_secs(),
             max_until: stamp + self.max.saturating_duration_since(at).as_secs(),
+            view_token: self.view_token.clone(),
+            frame_url: self.view_token.as_ref().and(frame_url),
         }
     }
 }
@@ -425,16 +443,31 @@ mod tests {
     fn fencing_and_timeouts() {
         let mut s = Session::new(profile(), Record::default());
         s.lease = Some(Lease::new("one", false));
-        let receipt = s.lease.as_ref().unwrap().receipt();
+        let receipt = s.lease.as_ref().unwrap().receipt(Some(
+            "https://sessions.example/api/sessions/demo/frame".into(),
+        ));
+        let view_token = receipt.view_token.as_deref().unwrap();
+        assert_eq!(
+            receipt.frame_url.as_deref(),
+            Some("https://sessions.example/api/sessions/demo/frame")
+        );
+        assert!(s.lease.as_ref().unwrap().matches_view_token(view_token));
+        assert!(!s.lease.as_ref().unwrap().matches_view_token("wrong"));
         assert!(s.lease("two", &receipt.lease_id).is_err());
         assert!(s.lease("one", "invalid").is_err());
         assert!(!s.due(now()));
         let lease = s.lease("one", &receipt.lease_id).unwrap();
         lease.max = Instant::now();
         lease.renew();
+        assert!(!lease.matches_view_token(view_token));
         assert!(s.due(now()));
         assert!(s.lease("one", &receipt.lease_id).is_err());
         s.lease = Some(Lease::new("two", true));
+        let human_receipt = s.lease.as_ref().unwrap().receipt(Some(
+            "https://sessions.example/api/sessions/demo/frame".into(),
+        ));
+        assert!(human_receipt.view_token.is_none() && human_receipt.frame_url.is_none());
+        assert!(!s.lease.as_ref().unwrap().matches_view_token(view_token));
         assert_eq!(s.view().status, "private");
         assert!(s.lease("two", &receipt.lease_id).is_err());
     }
