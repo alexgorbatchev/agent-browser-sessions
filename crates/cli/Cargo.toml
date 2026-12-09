@@ -1,6 +1,6 @@
 [package]
 name = "agent-browser-sessions"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2024"
 description = "Operate browser sessions through the Agent Browser Sessions service"
 

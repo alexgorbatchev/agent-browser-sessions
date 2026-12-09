@@ -388,18 +388,23 @@ def run(tmp):
         stuck = request("/api/sessions/needs-login/takeover", {})["lease_id"]
         request("/api/sessions/needs-login/release", {}, lease=stuck, status=423)
         assert request("/api/sessions/needs-login")["status"] == "private"
+        # Take private control of an already-verified profile and let the server restart mid-control.
+        request(setup_path + "/takeover", {})
+        assert request(setup_path)["status"] == "private"
     updated_grants = json.loads(grants.read_text())
     updated_grants[-1]["allow_provision"] = False
     grants.write_text(json.dumps(updated_grants))
-    persisted = profiles / "new-profile.json"
-    metadata = json.loads(persisted.read_text())
-    metadata["record"].update(last_checked=0, last_synced=None)
-    persisted.write_text(json.dumps(metadata))
     with running(env):
         request("/api/provision", NEW_PROFILE, PROVISIONER, status=403)
         request(setup_path, token=PROVISIONER, status=404)
         assert request("/api/sessions", token=PROVISIONER) == []
-        assert eventually(lambda: request(setup_path)["last_synced"])
+        assert eventually(
+            lambda: request(setup_path)["status"] == "idle"
+            and request(setup_path)["sign_in_state"] == "verified"
+            and request(setup_path)["check_state"] == "active"
+            and request(setup_path)["last_synced"]
+        )
+        assert request("/api/sessions/needs-login")["status"] == "needs_sign_in"
     hook.shutdown()
     hook.server_close()
 

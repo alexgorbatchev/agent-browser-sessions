@@ -94,6 +94,8 @@ pub struct Record {
     pub error: bool,
     #[serde(default)]
     pub check_verified: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recheck_after_control: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check_result: Option<String>,
     #[serde(default)]
@@ -108,6 +110,7 @@ impl Record {
             self.notify_after = 0;
         }
         self.needs_sign_in = true;
+        self.recheck_after_control = false;
     }
 }
 pub struct Lease {
@@ -390,6 +393,14 @@ impl Session {
                 .last_checked
                 .is_none_or(|t| time.saturating_sub(t) >= self.profile.refresh_seconds)
     }
+    pub fn needs_recovery_check(&mut self) -> bool {
+        self.expire();
+        self.lease.is_none()
+            && self.record.needs_sign_in
+            && self.record.recheck_after_control
+            && self.record.check_verified
+            && !self.profile.ready_selector.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -470,10 +481,14 @@ mod tests {
         assert_eq!(s.view().sign_in_state, "verified");
 
         s.record.needs_sign_in = true;
+        assert!(!s.needs_recovery_check());
+        s.record.recheck_after_control = true;
+        assert!(s.needs_recovery_check());
         assert_eq!(s.view().sign_in_state, "needs_sign_in");
         assert_eq!(s.view().check_state, "paused_for_sign_in");
 
         s.lease = Some(Lease::new("operator", true));
+        assert!(!s.needs_recovery_check());
         let private_view = s.view();
         assert_eq!(private_view.control_mode, "private");
         assert_eq!(private_view.sign_in_state, "needs_sign_in");

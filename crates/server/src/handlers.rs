@@ -241,10 +241,14 @@ async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json
     // Closing the old controller is immediate: each browser command requires the
     // live lease, and the session mutex spans the actual driver operation.
     if human {
+        let was_verified = !s.record.needs_sign_in
+            && s.record.check_verified
+            && !s.profile.ready_selector.is_empty();
         s.stop_watchers(false).await;
         s.lease = None;
         s.invalidate_thumb();
         s.record.needs_sign_in = true;
+        s.record.recheck_after_control = was_verified;
         st.save(&s).await?;
     }
     let selector = s.profile.ready_selector.clone();
@@ -307,6 +311,7 @@ pub async fn release(
             return Err(private());
         }
         s.record.needs_sign_in = false;
+        s.record.recheck_after_control = false;
         s.record.notification = None;
         s.record.error = false;
         let ts = now();
