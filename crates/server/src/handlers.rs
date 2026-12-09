@@ -297,7 +297,11 @@ pub async fn release(
         // Operator relinquishes private mode explicitly. Always re-open the configured
         // starting page before restoring observers or agent access.
         b.navigate(&url).await?;
-        let page = b.page(&sel).await?;
+        let page = if sel.is_empty() {
+            b.page(&sel).await?
+        } else {
+            b.wait_for_page(&sel, CHECK_READY_WAIT).await?
+        };
         ensure_page(&st, &mut s, &page).await?;
         if !page.ready {
             return Err(private());

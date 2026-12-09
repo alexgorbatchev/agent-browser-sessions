@@ -316,10 +316,22 @@ def run(tmp):
         setup_path = "/api/sessions/new-profile"
         handoff_path = "/sign-in" + setup_path
         trusted = {"X-Forwarded-User": "owner", "X-Sessions-Gateway": GATEWAY_KEY, "Origin": ORIGIN}
-        request("/sign-in/new-profile", status=401)
-        request("/sign-in/new-profile", token=None, extra={"X-Forwarded-User": "owner"}, status=401)
-        request("/sign-in/new-profile", token=None, extra={**trusted, "X-Forwarded-User": "other"}, status=401)
-        assert b"Browser sessions" in request("/sign-in/new-profile", token=None, extra=trusted)
+        for page_path in ("/", "/index.html", "/sign-in/new-profile"):
+            request(page_path, status=401)
+            request(page_path, token=None, extra={"X-Forwarded-User": "owner"}, status=401)
+            request(page_path, token=None, extra={**trusted, "X-Forwarded-User": "other"}, status=401)
+            assert b"Browser sessions" in request(page_path, token=None, extra=trusted)
+        request("/api/sessions", token=None, extra=trusted, status=401)
+        assert request("/sign-in/api/whoami", token=None, extra=trusted)["role"] == "operator"
+        gateway_list = request("/sign-in/api/sessions", token=None, extra=trusted)
+        assert any(item["id"] == "new-profile" for item in gateway_list)
+        request("/sign-in/api/sessions", {"id": "gw-csrf", "label": "CSRF", "url": "https://example.org/"}, token=None, extra={**trusted, "Origin": "https://other.example"}, status=403)
+        gw_created = request("/sign-in/api/sessions", {"id": "gw-created", "label": "Gateway Created", "url": "https://example.org/"}, token=None, extra=trusted, status=201)
+        assert gw_created["id"] == "gw-created"
+        gw_watch_headers = {}
+        request("/sign-in/watch/orders/ticket", {}, token=None, extra=trusted, capture_headers=gw_watch_headers)
+        assert cookie_ticket(gw_watch_headers, "sessions_watch")
+        assert request("/sign-in/api/sessions/orders/thumbnail", token=None, extra=trusted)
         assert request(setup_path)["status"] == "needs_sign_in"
         request(handoff_path + "/takeover", {}, token=None, extra={**trusted, "Origin": "https://other.example"}, status=403)
         setup_check = {"url": "https://example.org/account", "ready_selector": ".account-only"}

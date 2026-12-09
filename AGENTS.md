@@ -6,6 +6,6 @@ Measure Rust line and function coverage separately for each workspace package wi
 
 The Linux service uses Xvfb and xauth for per-profile displays. Private control starts Selkies on a lease-owned Unix socket. Verify changes to the viewer against the packaged service.
 
-The optional human sign-in route trusts the configured owner identity only when the authenticating proxy also supplies its separate gateway key. Keep agent bearer routes separate. Validate MCP changes over both CLI stdio and private Streamable HTTP with a scoped agent grant.
+The optional gateway routes (dashboard and human sign-in) trust the configured owner identity only when the authenticating proxy also supplies its separate gateway key. Keep agent bearer routes separate. Validate MCP changes over both CLI stdio and private Streamable HTTP with a scoped agent grant.
 
 Keep service actions and authentication rules consistent across the server, CLI and dashboard. When the CLI changes, update the bundled skill and its `last_modified` metadata in the same change. Keep profile data, access credentials and local deployment configuration outside Git and the Docker build context.

@@ -17,7 +17,7 @@
 
 - The server launches [Clearcote](https://github.com/clearcotelabs/clearcote-browser) (patched stealth Chromium) directly on a private virtual display for each profile and stores the browser data, per-profile fingerprint seed, and account cookies in the profile volume. Private control opens a live Selkies stream of that same browser, with direct keyboard and mouse input. Protect backups of this volume like the accounts it contains.
 - The standing grant survives jobs and service restarts. Each lease must be renewed within 90 seconds, with a maximum of one hour for an agent and 30 minutes for private control. The server rejects stale leases. The operator can preview sessions that await sign-in. Agents regain access after the operator completes sign-in and releases control. During private control, only the active controller can see the browser.
-- The dashboard remembers the access token and filter in the current browser tab. Reloading restores the current view and reconnects private control if its lease is still valid. **Disconnect** clears the tab's connection and abandons private control. Closing the tab stops renewal, so the lease expires within 90 seconds.
+- The dashboard supports two operator auth modes. By default it asks for the access token and remembers it and the active filter in the current browser tab (**Disconnect** clears the tab's connection and abandons private control). When external proxy authentication is configured (`SESSIONS_SIGN_IN_BASE`, `SESSIONS_GATEWAY_USER`, `SESSIONS_GATEWAY_KEY`), dashboard authentication is delegated externally to your reverse proxy / identity provider and the browser never prompts for an admin token. Reloading restores the current view and reconnects private control if its lease is still valid; closing the tab stops renewal, so the lease expires within 90 seconds.
 - The optional scheduled check runs when the browser is free. Choose a ready selector specific to the signed-in account. A scheduled visit can keep an idle login active on sites that permit it. Sites can still expire or revoke a login and demand MFA. The remote viewer supports web forms. Sign-in that requires a physical security key or a native device prompt needs a compatible alternative offered by the site.
 - Profile URLs use public HTTPS on port 443. Agent navigation and page reads are scoped to the configured origin. Granting input allows actions with the account's website permissions, including submitting forms.
 
@@ -32,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.14.tar.gz | tar xz
-cd agent-browser-sessions-0.1.14
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.15.tar.gz | tar xz
+cd agent-browser-sessions-0.1.15
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.14`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.15`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 
@@ -62,9 +62,9 @@ unset BROWSER_SESSIONS_LEASE
 | Setting | Where | Purpose |
 | --- | --- | --- |
 | `SESSIONS_ADMIN_TOKEN` | Server | Required operator credential, at least 32 bytes. |
-| `SESSIONS_SIGN_IN_BASE` | Server | Optional HTTPS origin for gateway-authenticated human sign-in. |
-| `SESSIONS_GATEWAY_USER` | Server | Expected authenticated owner identity from the trusted proxy. Required with `SESSIONS_SIGN_IN_BASE`. |
-| `SESSIONS_GATEWAY_KEY` | Server and proxy | Distinct secret of at least 32 bytes for validating proxy headers. Required with `SESSIONS_SIGN_IN_BASE`. |
+| `SESSIONS_SIGN_IN_BASE` | Server | Optional HTTPS origin for externally authenticated dashboard access and human sign-in links. |
+| `SESSIONS_GATEWAY_USER` | Server | Expected authenticated owner identity (`X-Forwarded-User`) from the trusted proxy. Required with `SESSIONS_SIGN_IN_BASE`. |
+| `SESSIONS_GATEWAY_KEY` | Server and proxy | Distinct secret of at least 32 bytes (`X-Sessions-Gateway`) for validating proxy headers. Required with `SESSIONS_SIGN_IN_BASE`. |
 | `SESSIONS_AGENTS_FILE` | Server | Path to the JSON array of standing grants. The server reads it at startup. |
 | `SESSIONS_AGENTS_JSON` | Server | Optional JSON array of additional standing grants, read at startup. Names and tokens must be unique across both sources. |
 | `SESSIONS_SELKIES` | Server | Optional path to the Selkies executable. Defaults to `selkies` on the runtime path. |
@@ -106,9 +106,15 @@ Set `manage_existing` alongside `allow_provision` to let the agent change schedu
 
 Run `agent-browser-sessions provision ID --label NAME --url URL` with a stable ID and HTTPS starting page. Retrying the same ID and URL returns the existing profile. Give the operator the returned `sign_in_url`. After they finish, acquire a lease, navigate to a read-only account page on the same origin, and run `check-candidates ID`. Choose a selector that identifies a signed-in user and run `enable-checks ID URL SELECTOR`. The broker enables a check every 15 minutes once the selector is visible in the authenticated browser and absent in a clean one. Release the lease. Periodic checks pause while a session is controlled or awaiting sign-in. Website session expiry still applies.
 
-## Human sign-in links
+## External dashboard authentication and sign-in links
 
-Configure an authenticating reverse proxy for `/sign-in/` on the HTTPS origin. After authenticating the caller, the proxy must overwrite `X-Forwarded-User` with its verified identity and `X-Sessions-Gateway` with its dedicated shared secret. Preserve the browser's `Origin` header. Set the expected owner on the server and restrict access to the proxy and its configuration. Keep the desktop on the same origin. Its browser access cookie is scoped to the session and depends on a valid human lease. Each link opens one profile for the authenticated owner. Link previews can fetch the page without taking control. The person completes sign-in in the private browser and selects **Done signing in**.
+Operator authentication for the web dashboard and per-session sign-in links can be delegated externally to an authenticating reverse proxy (for example forward-auth backed by PocketID, Authelia, or Authentik) instead of entering `SESSIONS_ADMIN_TOKEN` in the browser.
+
+Configure the reverse proxy to enforce identity-provider login on `/`, `/index.html`, and `/sign-in/` on the HTTPS origin configured in `SESSIONS_SIGN_IN_BASE`. After authenticating the caller, the proxy must overwrite `X-Forwarded-User` with the verified owner identity (`SESSIONS_GATEWAY_USER`) and `X-Sessions-Gateway` with its dedicated shared secret (`SESSIONS_GATEWAY_KEY`), and preserve the browser's `Origin` header.
+
+Keep `/api/` and `/health` separate from proxy forward-auth: CLI and agent bearer routes never trust proxy headers and continue authenticating exclusively with bearer tokens. Keep `/desktop/` and `/watch/` on the same origin; their path-scoped `HttpOnly` browser cookies depend on a valid human lease or watch ticket.
+
+With external auth configured, opening `/` loads the full operator dashboard directly without a token prompt, and opening `/sign-in/<id>` opens a single-session handoff view for the authenticated owner. Link previews can fetch a sign-in link without taking control. The person completes sign-in in the private browser and selects **Done signing in**.
 
 ## MCP clients
 

@@ -52,18 +52,21 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         .route("/api/sessions/{id}/watch", get(watch))
         .route("/watch/{id}/ticket", post(watch_desktop));
     if let Some(gateway) = gateway {
+        let index = || get_service(ServeFile::new(web.join("index.html")));
         router = router.merge(
             Router::new()
-                .route(
-                    "/sign-in/{id}",
-                    get_service(ServeFile::new(web.join("index.html"))),
-                )
+                .route("/", index())
+                .route("/index.html", index())
+                .route("/sign-in/{id}", index())
                 .route("/sign-in/api/whoami", get(who))
+                .route("/sign-in/api/sessions", get(list).post(create))
                 .route("/sign-in/api/sessions/{id}", get(get_profile))
+                .route("/sign-in/api/sessions/{id}/thumbnail", get(thumbnail))
                 .route("/sign-in/api/sessions/{id}/takeover", post(takeover))
                 .route("/sign-in/api/sessions/{id}/renew", post(renew))
                 .route("/sign-in/api/sessions/{id}/release", post(release))
                 .route("/sign-in/api/sessions/{id}/abandon", post(abandon))
+                .route("/sign-in/watch/{id}/ticket", post(watch_desktop))
                 .layer(middleware::from_fn_with_state(
                     gateway,
                     gateway::authenticate,

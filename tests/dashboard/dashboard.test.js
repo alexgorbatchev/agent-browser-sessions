@@ -21,7 +21,7 @@ after(async () => {
   }
 });
 
-async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
+async function fixture(t, {role = "operator", initial = [], signIn = "", gateway = Boolean(signIn)} = {}) {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   const page = await context.newPage();
   if (measure) await page.coverage.startJSCoverage({resetOnNavigation: false});
@@ -48,8 +48,9 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
   await context.route("http://dashboard.test/**", async route => {
     const request = route.request();
     const rawPath = new URL(request.url()).pathname;
-    const gateway = rawPath.startsWith("/sign-in/api/");
-    const path = gateway ? rawPath.slice("/sign-in".length) : rawPath;
+    const viaGateway = rawPath.startsWith("/sign-in/api/") || rawPath.startsWith("/sign-in/watch/");
+    if (viaGateway && !gateway) return route.fulfill({status: 404, json: {}});
+    const path = viaGateway ? rawPath.slice("/sign-in".length) : rawPath;
     const asset = ({"/": "index.html", ["/sign-in/" + signIn]: "index.html", "/dashboard.css": "dashboard.css", "/dashboard.js": "dashboard.js"})[path];
     if (asset) {
       const type = asset.endsWith("html") ? "text/html" : asset.endsWith("css") ? "text/css" : "application/javascript";
@@ -67,8 +68,8 @@ async function fixture(t, {role = "operator", initial = [], signIn = ""} = {}) {
       state.watchLoads++;
       return route.fulfill({body: "<main>Read-only live browser</main>", contentType: "text/html"});
     }
-    if (gateway) assert.equal(request.headers().authorization, undefined);
-    if ((!gateway && request.headers().authorization !== "Bearer fixture-token") || state.revoked)
+    if (viaGateway) assert.equal(request.headers().authorization, undefined);
+    if ((!viaGateway && request.headers().authorization !== "Bearer fixture-token") || state.revoked)
       return route.fulfill({status: 401, json: {error: "Invalid access token."}});
     if (path === "/api/whoami") {
       if (state.badAuth) return route.fulfill({status: 503, json: {error: "Try again later"}});
@@ -493,4 +494,28 @@ test("shows locked and idle states clearly on detail view", async t => {
   sessions[1].controller = "Other operator";
   await page.getByRole("heading", {name: "Private control active"}).waitFor();
   assert.equal(await page.locator("#control").isVisible(), false);
+});
+
+test("gateway-authenticated dashboard opens without a token prompt, supports watch and control, and prompts reload on expiry", async t => {
+  const {page, state} = await fixture(t, {initial: profiles, gateway: true});
+  const active = page.getByRole("link").filter({hasText: "Active account"});
+  await active.locator("img").waitFor();
+  assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
+  assert.equal(await page.locator("#sign-out").isVisible(), false);
+  await active.click();
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
+  assert.ok(state.watchStarts.includes("active"));
+  assert.equal(await page.locator("#detail-sign-out").isVisible(), false);
+  await page.locator("#control").click();
+  await page.frameLocator("#desktop").getByText("Remote browser").waitFor();
+  await page.reload();
+  await page.frameLocator("#desktop").getByText("Remote browser").waitFor();
+  assert.equal(state.takeovers, 1);
+  assert.equal(state.renewals, 1);
+  await page.getByRole("button", {name: "Release control"}).click();
+  await page.getByText("Watching").waitFor();
+  state.revoked = true;
+  await page.reload();
+  await page.getByText("Reload this page to reconnect through your identity provider.").waitFor();
+  assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
 });

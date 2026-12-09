@@ -6,6 +6,7 @@ const names = {
 const priorities = {needs_sign_in: 0, error: 1, active: 2, private: 3, idle: 4};
 const signInId = location.pathname.match(/^\/sign-in\/([a-z0-9-]{1,64})$/)?.[1];
 const tabKey = signInId ? "browser-sessions.sign-in." + signInId : "browser-sessions.dashboard";
+let gatewayAuth = !!signInId;
 let token = "";
 let role = "";
 let sessions = [];
@@ -113,10 +114,10 @@ function siteHost(session) {
 }
 
 async function request(path, {method = "GET", body, lease, image = false, keepalive = false} = {}) {
-  const headers = signInId ? {} : {Authorization: "Bearer " + token};
+  const headers = gatewayAuth ? {} : {Authorization: "Bearer " + token};
   if (lease) headers["X-Session-Lease"] = lease;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(signInId ? "/sign-in" + path : path, {
+  const response = await fetch(gatewayAuth ? "/sign-in" + path : path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store", credentials: "same-origin", redirect: "error", keepalive,
   });
@@ -237,10 +238,10 @@ function signedOut({forget = true} = {}) {
   token = "";
   $("filter").value = "";
   if (forget) saveTab();
-  $("auth").hidden = !!signInId;
+  $("auth").hidden = gatewayAuth;
   $("sign-out").hidden = $("overview").hidden = $("detail").hidden = true;
   $("credential").value = "";
-  if (!signInId) $("credential").focus();
+  if (!gatewayAuth) $("credential").focus();
   if ($("create-dialog").open) $("create-dialog").close();
 }
 
@@ -407,7 +408,7 @@ function detail(session) {
   $("name").title = title;
   document.title = title + " · Browser sessions";
   updateStatusPanel(session);
-  $("detail-sign-out").hidden = !!signInId;
+  $("detail-sign-out").hidden = gatewayAuth;
   const own = !!control && control.id === session?.id;
   const expired = !own && !!expiredControl && expiredControl.id === id;
   if (signInId) {
@@ -687,11 +688,18 @@ async function connect(credential, saved = {}) {
     else saveTab();
     message("notice", notice);
     $("auth").hidden = true;
-    $("sign-out").hidden = !!signInId;
+    $("sign-out").hidden = gatewayAuth;
     route();
   } catch (error) {
+    if (gatewayAuth && !signInId && error.status === 404) {
+      gatewayAuth = false;
+      signedOut({forget: false});
+      return;
+    }
     signedOut({forget: !saved.token || error.status === 401});
-    message("notice", signInId ? "Reload this link to reconnect through PocketID." : error.message);
+    message("notice", gatewayAuth
+      ? "Reload this page to reconnect through your identity provider."
+      : error.message);
   }
 }
 
@@ -853,4 +861,7 @@ if (signInId) {
   void connect("", saved);
 }
 else if (saved.token) void connect(saved.token, saved);
-else signedOut();
+else {
+  gatewayAuth = true;
+  void connect("", saved);
+}
