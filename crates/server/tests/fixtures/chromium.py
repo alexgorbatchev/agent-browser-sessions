@@ -19,16 +19,23 @@ assert any(arg.startswith("--proxy-server=http://127.0.0.1:") for arg in sys.arg
 guest = any(arg.startswith("--user-data-dir=") and "/sessions-check-" in arg for arg in sys.argv)
 url = "about:blank"
 loader = 0
+polls = 0
 
 
 def script(expression):
+    global polls
     body, args = expression.rsplit("}).apply(null, ", 1)
     args = json.loads(args[:-1])
     if "const challenge" in body:
         ready = args[0] != ".missing" and "/signed-out" not in url
-        if args[0] == ".account-only":
-            ready = not guest and url.endswith("/account")
         challenge = "/signed-out" in url
+        if args[0] == ".account-only":
+            polls += 1
+            if guest:
+                ready = False
+                challenge = polls >= 2
+            else:
+                ready = url.endswith("/account") and polls >= 3
         if "document.body?.innerText" in body:
             return {"page": {"text": "Orders", "url": url, "title": "Account"}, "ready": ready}
         if "const controls" in body:
@@ -53,7 +60,7 @@ def send(message):
 
 
 def handle(request):
-    global url, loader
+    global url, loader, polls
     method, params = request["method"], request["params"]
     if method == "Target.getTargets":
         return {"targetInfos": [{"targetId": "tab", "type": "page"}]}
@@ -64,6 +71,7 @@ def handle(request):
     if method == "Page.navigate":
         url = params["url"]
         loader += 1
+        polls = 0
         send({"sessionId": "attached", "method": "Page.lifecycleEvent",
               "params": {"name": "DOMContentLoaded", "loaderId": str(loader)}})
         return {"loaderId": str(loader)}

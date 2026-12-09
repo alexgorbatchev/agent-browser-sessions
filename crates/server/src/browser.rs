@@ -92,6 +92,9 @@ async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
 }
 
 const SEED_FILE: &str = ".clearcote-seed";
+const PAGE_POLL_INTERVAL: Duration = Duration::from_millis(150);
+pub const CHECK_READY_WAIT: Duration = Duration::from_secs(8);
+pub const GUEST_CHECK_WAIT: Duration = Duration::from_secs(4);
 
 async fn profile_seed(profile: &Path) -> Result<String> {
     let path = profile.join(SEED_FILE);
@@ -360,6 +363,28 @@ impl Browser {
     pub async fn page(&self, ready: &str) -> Result<Page> {
         let state = self.script(PAGE_STATE, json!([ready])).await?;
         Ok(serde_json::from_value(state)?)
+    }
+    pub async fn wait_for_page(&self, ready: &str, max_wait: Duration) -> Result<Page> {
+        let deadline = Instant::now() + max_wait;
+        loop {
+            match self.page(ready).await {
+                Ok(page) => {
+                    let settled = page.challenge
+                        || page.url.starts_with("chrome-error:")
+                        || (!ready.is_empty() && page.ready);
+                    if settled || Instant::now() >= deadline {
+                        return Ok(page);
+                    }
+                }
+                Err(error) => {
+                    if !self.devtools.lock().await.healthy || Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            sleep(remaining.min(PAGE_POLL_INTERVAL)).await;
+        }
     }
     pub async fn read(&self, origin: &str, selector: &str) -> Result<(Value, bool)> {
         // Read content and validate the precise document in one renderer turn.

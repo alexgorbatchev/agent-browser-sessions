@@ -1,6 +1,6 @@
 use crate::{
     access::{Error, Result, bad, busy, fail, private},
-    browser::Browser,
+    browser::{Browser, CHECK_READY_WAIT, GUEST_CHECK_WAIT},
     desktop,
     egress::website,
     session::{Lease, Profile, Receipt, Session, View, WATCH_TTL, now},
@@ -121,7 +121,9 @@ pub async fn setup_check(
     })?;
     let browser = session.browser.as_ref().ok_or_else(fail)?;
     browser.navigate(profile.check_url()).await?;
-    let page = browser.page(&profile.ready_selector).await?;
+    let page = browser
+        .wait_for_page(&profile.ready_selector, CHECK_READY_WAIT)
+        .await?;
     ensure_page(&st, &mut session, &page).await?;
     if !page.ready {
         return Err(bad("selector is missing in the signed-in browser"));
@@ -133,7 +135,9 @@ pub async fn setup_check(
     let guest = Browser::launch(directory.path(), st.proxy).await?;
     let result = async {
         guest.navigate(profile.check_url()).await?;
-        guest.page(&profile.ready_selector).await
+        guest
+            .wait_for_page(&profile.ready_selector, GUEST_CHECK_WAIT)
+            .await
     }
     .await;
     guest.close().await;

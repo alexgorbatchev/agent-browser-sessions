@@ -1,4 +1,5 @@
 use crate::{
+    browser::CHECK_READY_WAIT,
     session::{Session, now},
     store::Shared,
 };
@@ -105,7 +106,7 @@ async fn check(st: &Shared, s: &mut Session) -> anyhow::Result<bool> {
     if navigate {
         b.navigate(&url).await?;
     }
-    let p = b.page(&selector).await?;
+    let p = b.wait_for_page(&selector, CHECK_READY_WAIT).await?;
     anyhow::ensure!(
         !p.url.starts_with("chrome-error:") && p.url != "about:blank",
         "unreachable site"

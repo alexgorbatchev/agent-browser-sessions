@@ -143,7 +143,7 @@ def run(tmp):
             headers.update(extra)
         req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, headers)
         try:
-            resp = urllib.request.urlopen(req, timeout=10)
+            resp = urllib.request.urlopen(req, timeout=20)
         except urllib.error.HTTPError as exc:
             resp = exc
         with resp:
