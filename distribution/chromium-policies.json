@@ -1,6 +1,6 @@
 {
   "AllowFileSelectionDialogs": false,
-  "URLBlocklist": ["file://*", "devtools://*", "chrome://inspect", "chrome://password-manager"],
+  "URLBlocklist": ["file://*", "chrome://password-manager"],
   "BrowserAddPersonEnabled": false,
   "BrowserGuestModeEnabled": false,
   "IncognitoModeAvailability": 1,
