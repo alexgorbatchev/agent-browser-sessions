@@ -32,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.18.tar.gz | tar xz
-cd agent-browser-sessions-0.1.18
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.19.tar.gz | tar xz
+cd agent-browser-sessions-0.1.19
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.18`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.19`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 
@@ -122,7 +122,7 @@ Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `
 
 When a site requests sign-in or human verification, pause with `request_sign_in` and give the operator its private link. If the broker has already paused the session, `get_session` returns the link. The operator controls the same browser in the dashboard. The agent acquires a fresh lease after the operator releases control.
 
-For sites that support programmatic access, an operator can enable `programmatic` when creating a profile through the API or set `{"enabled":true}` with `PUT /api/sessions/ID/programmatic`. Apply the change when no lease is active. `programmatic_browser_action` supports `snapshot` and `click` using an element reference from that lease's snapshot. It uses `agent-browser` and attaches over the broker's loopback interface. Page commands and scheduled checks use a private pipe inside the broker. Profiles use the pipe without opening a debugging port unless the operator enables programmatic access.
+Programmatic access is enabled by default on new profiles; an operator can disable or re-enable it when creating a profile or with `PUT /api/sessions/ID/programmatic` (`{"enabled":false}` or `{"enabled":true}`). Apply the change when no lease is active. `programmatic_browser_action` supports `snapshot` and `click` using an element reference from that lease's snapshot. It uses `agent-browser` and attaches over the broker's loopback interface. Page commands and scheduled checks continue to use a private pipe inside the broker.
 
 For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` and connect to `http://127.0.0.1:8081/mcp` with the same scoped bearer token. On a private container network, bind to the container interface with `--listen 0.0.0.0:8081` and add `--host NAME` for the private DNS name clients use. The server image includes the CLI and can run this command in a separate container. Use one bridge and scoped grant per trust boundary. Keep it on the private network or behind an HTTPS proxy. The operator opens sign-in links on the separate dashboard origin.
 

@@ -57,9 +57,6 @@ pub async fn provision(
 ) -> Result<(StatusCode, Json<Value>)> {
     let p = st.access.auth(&h)?;
     p.require_provision()?;
-    if profile.programmatic {
-        return Err(bad("operator approval required for programmatic tools"));
-    }
     if profile.refresh_seconds != 0
         || !profile.ready_selector.is_empty()
         || profile.check_url.is_some()

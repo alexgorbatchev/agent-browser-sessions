@@ -21,6 +21,10 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -33,7 +37,7 @@ pub struct Profile {
     pub refresh_seconds: u64,
     #[serde(default)]
     pub ready_selector: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub programmatic: bool,
 }
 impl Profile {

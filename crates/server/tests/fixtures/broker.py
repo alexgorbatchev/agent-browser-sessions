@@ -128,7 +128,7 @@ def run(tmp):
            "SESSIONS_AGENTS_JSON": extra_grants,
            "SESSIONS_ADMIN_TOKEN": ADMIN, "SESSIONS_NOTIFICATION_WEBHOOK": f"http://127.0.0.1:{hook.server_port}/notify"}
 
-    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None, watch_cookie=None, extra=None, capture_headers=None):
+    def request(path, body=None, token=ADMIN, lease=None, status=200, desktop_cookie=None, watch_cookie=None, extra=None, capture_headers=None, method=None):
         url = "http://" + env["SESSIONS_BIND"] + path
         headers = {"Content-Type": "application/json"}
         if token:
@@ -141,7 +141,7 @@ def run(tmp):
             headers["Cookie"] = "sessions_watch=" + watch_cookie
         if extra:
             headers.update(extra)
-        req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, headers)
+        req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, headers, method=method)
         try:
             resp = urllib.request.urlopen(req, timeout=20)
         except urllib.error.HTTPError as exc:
@@ -188,17 +188,16 @@ def run(tmp):
             request("/api/sessions", PROFILE, status=500)
         finally:
             profiles.with_suffix(".backup").rename(profiles)
-        assert request("/api/sessions", PROFILE, status=201)["status"] == "idle"
+        assert request("/api/sessions", PROFILE, status=201)["programmatic"] is True
         request("/api/sessions", PROFILE, status=409)
         request("/api/sessions", {**PROFILE, "id": "second"}, status=201)
         request("/api/provision", NEW_PROFILE, READER, status=403)
         request("/api/provision", NEW_PROFILE, None, status=401)
         request("/api/provision", {**NEW_PROFILE, "url": "https://127.0.0.1"}, PROVISIONER, status=400)
         request("/api/provision", {**NEW_PROFILE, "ready_selector": "main"}, PROVISIONER, status=400)
-        request("/api/provision", {**NEW_PROFILE, "programmatic": True}, PROVISIONER, status=400)
         request("/api/provision", {**NEW_PROFILE, "id": "orders"}, PROVISIONER, status=409)
         provisioned = request("/api/provision", NEW_PROFILE, PROVISIONER, status=201)
-        assert provisioned["status"] == "needs_sign_in"
+        assert provisioned["status"] == "needs_sign_in" and provisioned["programmatic"] is True
         assert provisioned["sign_in_url"] == ORIGIN + "/sign-in/new-profile"
         assert request("/api/provision", NEW_PROFILE, PROVISIONER)["status"] == "needs_sign_in"
         request("/api/provision", {**NEW_PROFILE, "url": "https://other.example/"}, PROVISIONER, status=409)
@@ -220,6 +219,7 @@ def run(tmp):
         request("/watch/orders/", status=404)
         request("/api/sessions/offline/acquire", {}, status=502)
         session("/takeover", {}, READER, status=403)
+        assert request("/api/sessions/orders/programmatic", {"enabled": False}, method="PUT")["programmatic"] is False
         lease = session("/acquire", {}, READER)["lease_id"]
         click = {"kind": "click", "x": 20, "y": 20}
         session("/visual", click, READER, lease, status=403)

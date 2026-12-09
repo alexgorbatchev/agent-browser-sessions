@@ -17,6 +17,13 @@ assert "--fingerprint-device-pixel-ratio=1" in sys.argv
 assert any(arg.startswith("--fingerprint=cc-") and len(arg) == len("--fingerprint=cc-") + 16 for arg in sys.argv)
 assert any(arg.startswith("--proxy-server=http://127.0.0.1:") for arg in sys.argv)
 guest = any(arg.startswith("--user-data-dir=") and "/sessions-check-" in arg for arg in sys.argv)
+if "--remote-debugging-port=0" in sys.argv:
+    for arg in sys.argv:
+        if arg.startswith("--user-data-dir="):
+            profile_dir = arg.split("=", 1)[1]
+            with open(os.path.join(profile_dir, "DevToolsActivePort"), "w", encoding="utf-8") as f:
+                f.write("9222\n/devtools/browser/fixture\n")
+            break
 url = "about:blank"
 loader = 0
 polls = 0
