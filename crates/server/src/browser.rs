@@ -120,6 +120,17 @@ fn fontconfig_file(executable: &OsStr) -> Option<OsString> {
         .or_else(|| bundled_fontconfig(executable))
 }
 
+fn configured_timezone(raw: Option<String>) -> Option<String> {
+    let value = raw?.trim().to_owned();
+    let valid = !value.is_empty()
+        && value.len() <= 64
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-:".contains(&byte));
+    valid.then_some(value)
+}
+
 impl Browser {
     pub async fn visual(&self, action: crate::visual::VisualAction) -> Result<Vec<u8>> {
         crate::visual::run(&self.display.name, &self.display.authority, action).await
@@ -190,6 +201,11 @@ impl Browser {
             .kill_on_drop(true);
         if let Some(fontconfig) = fontconfig_file(&executable) {
             command.env("FONTCONFIG_FILE", fontconfig);
+        }
+        if let Some(timezone) = configured_timezone(std::env::var("TZ").ok()) {
+            command
+                .env("TZ", &timezone)
+                .arg(format!("--timezone={timezone}"));
         }
         if programmatic {
             command.arg("--remote-debugging-port=0");
@@ -587,6 +603,25 @@ mod tests {
             Some(std::fs::canonicalize(&conf)?.into_os_string())
         );
         Ok(())
+    }
+
+    #[test]
+    fn validates_configured_timezone() {
+        assert_eq!(
+            configured_timezone(Some(" America/Los_Angeles ".into())),
+            Some("America/Los_Angeles".into())
+        );
+        assert_eq!(
+            configured_timezone(Some("Etc/GMT+8".into())),
+            Some("Etc/GMT+8".into())
+        );
+        assert_eq!(configured_timezone(None), None);
+        assert_eq!(configured_timezone(Some("".into())), None);
+        assert_eq!(configured_timezone(Some("--bad".into())), None);
+        assert_eq!(
+            configured_timezone(Some("America/Los Angeles".into())),
+            None
+        );
     }
 
     #[tokio::test]

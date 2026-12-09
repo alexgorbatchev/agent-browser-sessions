@@ -32,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.11.tar.gz | tar xz
-cd agent-browser-sessions-0.1.4
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.12.tar.gz | tar xz
+cd agent-browser-sessions-0.1.12
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.11`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.12`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 
@@ -69,6 +69,7 @@ unset BROWSER_SESSIONS_LEASE
 | `SESSIONS_AGENTS_JSON` | Server | Optional JSON array of additional standing grants, read at startup. Names and tokens must be unique across both sources. |
 | `SESSIONS_SELKIES` | Server | Optional path to the Selkies executable. Defaults to `selkies` on the runtime path. |
 | `SESSIONS_NOTIFICATION_WEBHOOK` | Server | Optional HTTP endpoint for sign-in notifications. It receives the event ID and profile ID. Deduplicate retries using the `Idempotency-Key` header. |
+| `TZ` | Server | Optional IANA timezone (for example `America/Los_Angeles`) forwarded to Clearcote so browser timezone matches the deployment's egress region. |
 | `BROWSER_SESSIONS_URL` | CLI | Service URL. Defaults to `http://127.0.0.1:8080`. |
 | `BROWSER_SESSIONS_TOKEN` | CLI | Operator credential for setup or a scoped agent credential for jobs. |
 | `BROWSER_SESSIONS_LEASE` | CLI | Lease ID returned by `acquire`. Set only for the current job. |
