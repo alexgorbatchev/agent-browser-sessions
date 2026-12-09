@@ -72,6 +72,20 @@ pub async fn provision(
     Ok((status, Json(with_sign_in_url(&st, &profile)?)))
 }
 
+fn element_error(err: crate::browser::ElementError) -> Error {
+    match err {
+        crate::browser::ElementError::WrongOrigin => {
+            bad("element action must stay on the profile's origin")
+        }
+        crate::browser::ElementError::NotFound => bad("selector not found on the approved site"),
+        crate::browser::ElementError::NotClickable => {
+            bad("element is not clickable on the approved site")
+        }
+        crate::browser::ElementError::NotEditable => {
+            bad("expected an editable text field on the approved site")
+        }
+    }
+}
 fn frame_url(st: &Shared, id: &str) -> Option<String> {
     let mut link = st.sign_in_base.as_ref()?.clone();
     link.set_path(&format!("/api/sessions/{id}/frame"));
@@ -454,8 +468,18 @@ pub async fn action(
             }
             b.navigate(target.as_str()).await
         }
-        Action::Click { selector } => b.click(&selector, &origin).await,
-        Action::Fill { selector, text } => b.fill(&selector, &text, &origin).await,
+        Action::Click { selector } => {
+            if let Err(err) = b.click(&selector, &origin).await? {
+                return Err(element_error(err));
+            }
+            Ok(())
+        }
+        Action::Fill { selector, text } => {
+            if let Err(err) = b.fill(&selector, &text, &origin).await? {
+                return Err(element_error(err));
+            }
+            Ok(())
+        }
         Action::Pointer { x, y } if human => b.pointer(x, y).await,
         Action::Text { text } if human => b.text(&text).await,
         Action::Key { key } if human => b.key(&key).await,

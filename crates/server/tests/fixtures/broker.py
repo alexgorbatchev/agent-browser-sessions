@@ -263,8 +263,11 @@ def run(tmp):
         lease = session("/acquire", {}, EDITOR)["lease_id"]
         session("/visual", click, EDITOR, lease, status=403)
         session("/action", {"action": "click", "selector": "a"}, EDITOR, lease)
+        assert "clickable" in session("/action", {"action": "click", "selector": ".blocked"}, EDITOR, lease, status=400)["error"]
         session("/action", {"action": "fill", "selector": "#memo", "text": "notes"}, EDITOR, lease)
-        session("/action", {"action": "fill", "selector": "#file", "text": "notes"}, EDITOR, lease, status=502)
+        assert "editable" in session("/action", {"action": "fill", "selector": "#file", "text": "notes"}, EDITOR, lease, status=400)["error"]
+        assert "not found" in session("/action", {"action": "fill", "selector": ".missing", "text": "notes"}, EDITOR, lease, status=400)["error"]
+        assert session("")["lease_expires_at"] > 0
         watch_headers = {}
         request("/watch/orders/ticket", {}, token=READER, capture_headers=watch_headers)
         watch_ticket = cookie_ticket(watch_headers, "sessions_watch")

@@ -32,6 +32,23 @@ pub struct Page {
     pub ready: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementError {
+    WrongOrigin,
+    NotFound,
+    NotClickable,
+    NotEditable,
+}
+
+fn parse_element_error(code: Option<&str>) -> ElementError {
+    match code {
+        Some("wrong_origin") => ElementError::WrongOrigin,
+        Some("not_found") => ElementError::NotFound,
+        Some("not_editable") => ElementError::NotEditable,
+        _ => ElementError::NotClickable,
+    }
+}
+
 const PAGE_STATE: &str = r#"
     const visible = e => !!e && e.getClientRects().length > 0;
     const challenge = [...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],iframe[src^="https://challenges.cloudflare.com/"]')].some(visible)
@@ -93,6 +110,7 @@ async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
 
 const SEED_FILE: &str = ".clearcote-seed";
 const PAGE_POLL_INTERVAL: Duration = Duration::from_millis(150);
+const ACTION_ELEMENT_WAIT: Duration = Duration::from_secs(3);
 pub const CHECK_READY_WAIT: Duration = Duration::from_secs(8);
 pub const GUEST_CHECK_WAIT: Duration = Duration::from_secs(4);
 
@@ -421,56 +439,92 @@ impl Browser {
         anyhow::ensure!(!result.is_null(), "page changed during inspection");
         Ok(result)
     }
-    pub async fn click(&self, selector: &str, origin: &str) -> Result<()> {
-        let point = self
-            .script(
-                r#"
-            if (location.origin !== arguments[1]) return null;
-            const node = document.querySelector(arguments[0]);
-            if (!node || node.matches(":disabled") || !node.getClientRects().length) return null;
+    pub async fn click(
+        &self,
+        selector: &str,
+        origin: &str,
+    ) -> Result<std::result::Result<(), ElementError>> {
+        let deadline = Instant::now() + ACTION_ELEMENT_WAIT;
+        loop {
+            let point = self
+                .script(
+                    r#"
+            if (location.origin !== arguments[1]) return {error: "wrong_origin"};
+            let node;
+            try { node = document.querySelector(arguments[0]); } catch { return {error: "not_found"}; }
+            if (!node) return {error: "not_found"};
+            if (node.matches(":disabled") || !node.getClientRects().length) return {error: "not_clickable"};
             node.scrollIntoView({block:"center", inline:"center", behavior:"instant"});
             const rect = node.getClientRects()[0];
             const x = Math.floor((Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2);
             const y = Math.floor((Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2);
-            return node.contains(document.elementFromPoint(x, y)) ? {x,y} : null;
+            return node.contains(document.elementFromPoint(x, y)) ? {x,y} : {error: "not_clickable"};
         "#,
-                json!([selector, origin]),
+                    json!([selector, origin]),
+                )
+                .await?;
+            if let (Some(x), Some(y)) = (point["x"].as_i64(), point["y"].as_i64()) {
+                self.pointer(i32::try_from(x)?, i32::try_from(y)?).await?;
+                return Ok(Ok(()));
+            }
+            let err = parse_element_error(point["error"].as_str());
+            if err == ElementError::WrongOrigin || Instant::now() >= deadline {
+                return Ok(Err(err));
+            }
+            sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(PAGE_POLL_INTERVAL),
             )
-            .await?;
-        let x = point["x"]
-            .as_i64()
-            .context("element is not clickable on the approved site")?;
-        let y = point["y"]
-            .as_i64()
-            .context("element is not clickable on the approved site")?;
-        self.pointer(i32::try_from(x)?, i32::try_from(y)?).await
+            .await;
+        }
     }
 
-    pub async fn fill(&self, selector: &str, text: &str, origin: &str) -> Result<()> {
+    pub async fn fill(
+        &self,
+        selector: &str,
+        text: &str,
+        origin: &str,
+    ) -> Result<std::result::Result<(), ElementError>> {
         // Restrict fills to ordinary text controls in the approved document.
-        let result = self
-            .script(
-                r#"
-          if (location.origin !== arguments[2]) return false;
-          const el = document.querySelector(arguments[0]);
+        let deadline = Instant::now() + ACTION_ELEMENT_WAIT;
+        loop {
+            let result = self
+                .script(
+                    r#"
+          if (location.origin !== arguments[2]) return "wrong_origin";
+          let el;
+          try { el = document.querySelector(arguments[0]); } catch { return "not_found"; }
+          if (!el) return "not_found";
           const isTextInput = el instanceof HTMLInputElement &&
             ["text","search","tel","url","email","number"].includes(el.type);
           if ((!isTextInput && !(el instanceof HTMLTextAreaElement)) ||
-              el.readOnly || el.disabled || !el.getClientRects().length) return false;
+              el.readOnly || el.disabled || !el.getClientRects().length) return "not_editable";
+          el.scrollIntoView({block:"center", inline:"center", behavior:"instant"});
+          el.focus();
           const proto = isTextInput ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
           Object.getOwnPropertyDescriptor(proto, "value").set.call(el, arguments[1]);
           el.dispatchEvent(new Event("input", {bubbles:true}));
           el.dispatchEvent(new Event("change", {bubbles:true}));
-          return true;
+          return "ok";
         "#,
-                json!([selector, text, origin]),
+                    json!([selector, text, origin]),
+                )
+                .await?;
+            if result == "ok" {
+                return Ok(Ok(()));
+            }
+            let err = parse_element_error(result.as_str());
+            if err != ElementError::NotFound || Instant::now() >= deadline {
+                return Ok(Err(err));
+            }
+            sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(PAGE_POLL_INTERVAL),
             )
-            .await?;
-        anyhow::ensure!(
-            result == true,
-            "expected an editable text field on the approved site"
-        );
-        Ok(())
+            .await;
+        }
     }
     pub async fn pointer(&self, x: i32, y: i32) -> Result<()> {
         self.cmd(
@@ -649,6 +703,27 @@ mod tests {
         }))?;
         assert_eq!(targets, vec!["tab-1"]);
         Ok(())
+    }
+
+    #[test]
+    fn parses_element_error_codes() {
+        assert_eq!(
+            parse_element_error(Some("wrong_origin")),
+            ElementError::WrongOrigin
+        );
+        assert_eq!(
+            parse_element_error(Some("not_found")),
+            ElementError::NotFound
+        );
+        assert_eq!(
+            parse_element_error(Some("not_editable")),
+            ElementError::NotEditable
+        );
+        assert_eq!(
+            parse_element_error(Some("not_clickable")),
+            ElementError::NotClickable
+        );
+        assert_eq!(parse_element_error(None), ElementError::NotClickable);
     }
 
     #[test]

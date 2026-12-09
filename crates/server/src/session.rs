@@ -193,6 +193,8 @@ pub struct View {
     pub profile: Profile,
     pub status: &'static str,
     pub controller: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_expires_at: Option<u64>,
     pub last_checked: Option<u64>,
     pub last_synced: Option<u64>,
     pub browser_running: bool,
@@ -395,6 +397,7 @@ impl Session {
             profile: self.profile.clone(),
             status,
             controller: self.lease.as_ref().map(|l| l.user.clone()),
+            lease_expires_at: self.lease.as_ref().map(|l| now() + l.remaining().as_secs()),
             last_checked: self.record.last_checked,
             last_synced: self.record.last_synced,
             browser_running: self.browser.is_some(),
@@ -527,6 +530,7 @@ mod tests {
         s.lease = Some(Lease::new("operator", true));
         assert!(!s.needs_recovery_check());
         let private_view = s.view();
+        assert!(private_view.lease_expires_at.is_some());
         assert_eq!(private_view.control_mode, "private");
         assert_eq!(private_view.sign_in_state, "needs_sign_in");
         assert_eq!(private_view.check_state, "paused_for_control");

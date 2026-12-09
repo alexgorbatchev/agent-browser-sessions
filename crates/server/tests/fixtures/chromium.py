@@ -56,9 +56,13 @@ def script(expression):
     if "window.scrollBy" in body:
         return None
     if "HTMLInputElement" in body:
-        return args[0] == "#memo"
+        if args[0] == "#memo":
+            return "ok"
+        if args[0] == ".missing":
+            return "not_found"
+        return "not_editable"
     if "scrollIntoView" in body:
-        return {"x": 24, "y": 24} if args == ["a", "https://example.org"] else None
+        return {"x": 24, "y": 24} if args == ["a", "https://example.org"] else {"error": "not_clickable"}
     raise AssertionError(body)
 
 
