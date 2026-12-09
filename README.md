@@ -15,7 +15,7 @@
 
 # How it Really Works
 
-- The server launches Chromium directly on a private virtual display for each profile and stores the browser data and account cookies in the profile volume. Private control opens a live Selkies stream of that same browser, with direct keyboard and mouse input. Protect backups of this volume like the accounts it contains.
+- The server launches [Clearcote](https://github.com/clearcotelabs/clearcote-browser) (patched stealth Chromium) directly on a private virtual display for each profile and stores the browser data, per-profile fingerprint seed, and account cookies in the profile volume. Private control opens a live Selkies stream of that same browser, with direct keyboard and mouse input. Protect backups of this volume like the accounts it contains.
 - The standing grant survives jobs and service restarts. Each lease must be renewed within 90 seconds, with a maximum of one hour for an agent and 30 minutes for private control. The server rejects stale leases. The operator can preview sessions that await sign-in. Agents regain access after the operator completes sign-in and releases control. During private control, only the active controller can see the browser.
 - The dashboard remembers the access token and filter in the current browser tab. Reloading restores the current view and reconnects private control if its lease is still valid. **Disconnect** clears the tab's connection and abandons private control. Closing the tab stops renewal, so the lease expires within 90 seconds.
 - The optional scheduled check runs when the browser is free. Choose a ready selector specific to the signed-in account. A scheduled visit can keep an idle login active on sites that permit it. Sites can still expire or revoke a login and demand MFA. The remote viewer supports web forms. Sign-in that requires a physical security key or a native device prompt needs a compatible alternative offered by the site.
@@ -120,6 +120,8 @@ For sites that support programmatic access, an operator can enable `programmatic
 For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` and connect to `http://127.0.0.1:8081/mcp` with the same scoped bearer token. On a private container network, bind to the container interface with `--listen 0.0.0.0:8081` and add `--host NAME` for the private DNS name clients use. The server image includes the CLI and can run this command in a separate container. Use one bridge and scoped grant per trust boundary. Keep it on the private network or behind an HTTPS proxy. The operator opens sign-in links on the separate dashboard origin.
 
 # Third-party notices
+
+The server image includes [Clearcote v0.1.0-pre.26](https://github.com/clearcotelabs/clearcote-browser/tree/v0.1.0-pre.26) (Chromium 151.0.7922.108 open build) under the [BSD 3-Clause License](https://github.com/clearcotelabs/clearcote-browser/blob/v0.1.0-pre.26/LICENSE).
 
 The server image includes [Selkies 2.3.0](https://github.com/selkies-project/selkies/tree/2.3.0) under the [Mozilla Public License 2.0](https://github.com/selkies-project/selkies/blob/2.3.0/LICENSE).
 

@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    ffi::{OsStr, OsString},
     io::ErrorKind,
     net::SocketAddr,
     path::Path,
@@ -90,6 +91,35 @@ async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
     Ok(())
 }
 
+const SEED_FILE: &str = ".clearcote-seed";
+
+async fn profile_seed(profile: &Path) -> Result<String> {
+    let path = profile.join(SEED_FILE);
+    match tokio::fs::read_to_string(&path).await {
+        Ok(saved) if !saved.trim().is_empty() => return Ok(saved.trim().to_owned()),
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("read browser fingerprint seed"),
+    }
+    let seed = format!("cc-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    let tmp = profile.join(format!("{SEED_FILE}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    tokio::fs::write(&tmp, format!("{seed}\n")).await?;
+    tokio::fs::rename(&tmp, &path).await?;
+    Ok(seed)
+}
+
+fn bundled_fontconfig(executable: &OsStr) -> Option<OsString> {
+    let resolved = std::fs::canonicalize(executable).ok()?;
+    let config = resolved.parent()?.join("fonts").join("fonts.conf");
+    config.is_file().then(|| config.into_os_string())
+}
+
+fn fontconfig_file(executable: &OsStr) -> Option<OsString> {
+    std::env::var_os("FONTCONFIG_FILE")
+        .filter(|value| !value.is_empty())
+        .or_else(|| bundled_fontconfig(executable))
+}
+
 impl Browser {
     pub async fn visual(&self, action: crate::visual::VisualAction) -> Result<Vec<u8>> {
         crate::visual::run(&self.display.name, &self.display.authority, action).await
@@ -107,6 +137,7 @@ impl Browser {
         tokio::fs::create_dir_all(profile).await?;
         let profile = tokio::fs::canonicalize(profile).await?;
         clear_retired_container_lock(&profile).await?;
+        let seed = profile_seed(&profile).await?;
         let display = Display::start().await?;
         let active_port = profile.join("DevToolsActivePort");
         match tokio::fs::remove_file(&active_port).await {
@@ -115,9 +146,8 @@ impl Browser {
             Err(error) => return Err(error).context("clear stale Chromium debugging port"),
         }
 
-        let mut command = Command::new(
-            std::env::var_os("SESSIONS_CHROMIUM").unwrap_or_else(|| "chromium".into()),
-        );
+        let executable = std::env::var_os("SESSIONS_CHROMIUM").unwrap_or_else(|| "chromium".into());
+        let mut command = Command::new(&executable);
         command
             .env_clear()
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -129,7 +159,19 @@ impl Browser {
                 "--window-position=0,0",
                 "--window-size=1280,800",
                 "--force-device-scale-factor=1",
+                "--fingerprint-platform=windows",
+                "--fingerprint-screen-width=1280",
+                "--fingerprint-screen-height=840",
+                "--fingerprint-avail-width=1280",
+                "--fingerprint-avail-height=800",
+                "--fingerprint-device-pixel-ratio=1",
+                "--enable-features=WebBluetooth",
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader",
+                "--ignore-gpu-blocklist",
                 "--no-first-run",
+                "--no-default-browser-check",
                 "--restore-last-session",
                 "--disable-sync",
                 "--disable-extensions",
@@ -139,12 +181,16 @@ impl Browser {
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--proxy-bypass-list=<-loopback>",
             ])
+            .arg(format!("--fingerprint={seed}"))
             .arg(format!("--proxy-server=http://{proxy}"))
             .arg(format!("--user-data-dir={}", profile.display()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some(fontconfig) = fontconfig_file(&executable) {
+            command.env("FONTCONFIG_FILE", fontconfig);
+        }
         if programmatic {
             command.arg("--remote-debugging-port=0");
         }
@@ -506,6 +552,39 @@ mod tests {
         assert_eq!(
             tokio::fs::read_to_string(dir.join("SingletonCookie")).await?,
             "untouched"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn persists_clearcote_fingerprint_seed_per_profile() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let first = profile_seed(profile.path()).await?;
+        assert!(first.starts_with("cc-"));
+        assert_eq!(first.len(), 19);
+        assert_eq!(profile_seed(profile.path()).await?, first);
+
+        tokio::fs::write(profile.path().join(SEED_FILE), "   \n").await?;
+        let regenerated = profile_seed(profile.path()).await?;
+        assert!(regenerated.starts_with("cc-"));
+        assert_ne!(regenerated, first);
+        Ok(())
+    }
+
+    #[test]
+    fn discovers_bundled_clearcote_fontconfig() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let chrome = root.path().join("chrome");
+        std::fs::write(&chrome, b"")?;
+        assert_eq!(bundled_fontconfig(chrome.as_os_str()), None);
+
+        let fonts = root.path().join("fonts");
+        std::fs::create_dir(&fonts)?;
+        let conf = fonts.join("fonts.conf");
+        std::fs::write(&conf, b"<fontconfig/>")?;
+        assert_eq!(
+            bundled_fontconfig(chrome.as_os_str()),
+            Some(std::fs::canonicalize(&conf)?.into_os_string())
         );
         Ok(())
     }

@@ -8,6 +8,13 @@ import sys
 FRAME = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode()
 assert "--remote-debugging-pipe" in sys.argv and "--no-sandbox" not in sys.argv
 assert "--enable-automation" not in sys.argv
+assert "--fingerprint-platform=windows" in sys.argv
+assert "--fingerprint-screen-width=1280" in sys.argv
+assert "--fingerprint-screen-height=840" in sys.argv
+assert "--fingerprint-avail-width=1280" in sys.argv
+assert "--fingerprint-avail-height=800" in sys.argv
+assert "--fingerprint-device-pixel-ratio=1" in sys.argv
+assert any(arg.startswith("--fingerprint=cc-") and len(arg) == len("--fingerprint=cc-") + 16 for arg in sys.argv)
 assert any(arg.startswith("--proxy-server=http://127.0.0.1:") for arg in sys.argv)
 guest = any(arg.startswith("--user-data-dir=") and "/sessions-check-" in arg for arg in sys.argv)
 url = "about:blank"
