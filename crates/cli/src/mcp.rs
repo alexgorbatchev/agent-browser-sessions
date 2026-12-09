@@ -8,9 +8,15 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 mod http;
+
+const PAGE_READY_WAIT: Duration = Duration::from_secs(8);
+const PAGE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 type ToolResult = std::result::Result<CallToolResult, ErrorData>;
 
@@ -374,7 +380,18 @@ impl Sessions {
                     Some(json!({"action":"navigate","url":a.url})),
                     Some(lease),
                 )?;
-                let page = s.send(path, Some(json!({"action":"read"})), Some(lease))?;
+                let deadline = Instant::now() + PAGE_READY_WAIT;
+                let page = loop {
+                    let page = s.send(path, Some(json!({"action":"read"})), Some(lease))?;
+                    let populated = page["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.trim().is_empty());
+                    if populated || Instant::now() >= deadline {
+                        break page;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remaining.min(PAGE_POLL_INTERVAL));
+                };
                 let markers = s.send(
                     path,
                     Some(json!({"action":"check_candidates"})),

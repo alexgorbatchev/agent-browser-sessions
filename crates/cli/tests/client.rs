@@ -454,6 +454,13 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             Some(json!({"action":"read"})),
             true,
             200,
+            json!({"text":"   "}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"read"})),
+            true,
+            200,
             json!({"text":"Orders"}),
         ),
         (
