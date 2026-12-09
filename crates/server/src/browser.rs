@@ -552,11 +552,20 @@ async fn page_targets(devtools: &mut DevTools) -> Result<Vec<String>> {
             }),
         )
         .await?;
+    extract_page_targets(&result)
+}
+
+fn extract_page_targets(result: &Value) -> Result<Vec<String>> {
     let targets = result["targetInfos"]
         .as_array()
         .context("Chromium did not report its tabs")?;
     targets
         .iter()
+        .filter(|target| {
+            !target["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("devtools://"))
+        })
         .map(|target| {
             target["targetId"]
                 .as_str()
@@ -627,6 +636,18 @@ mod tests {
             bundled_fontconfig(chrome.as_os_str()),
             Some(std::fs::canonicalize(&conf)?.into_os_string())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ignores_devtools_targets_when_counting_page_tabs() -> Result<()> {
+        let targets = extract_page_targets(&json!({
+            "targetInfos": [
+                {"targetId": "tab-1", "type": "page", "url": "https://app.rippling.com/dashboard"},
+                {"targetId": "dt-1", "type": "page", "url": "devtools://devtools/bundled/devtools_app.html"}
+            ]
+        }))?;
+        assert_eq!(targets, vec!["tab-1"]);
         Ok(())
     }
 
