@@ -67,7 +67,12 @@ enum Operation {
         open: bool,
     },
     /// Acquire agent control. The result contains the private lease ID.
-    Acquire { id: String },
+    Acquire {
+        id: String,
+        /// Immediately replace an orphaned lease held by the same grant.
+        #[arg(long)]
+        force: bool,
+    },
     /// Renew the current lease.
     Renew { id: String },
     /// Release the current lease.
@@ -271,8 +276,13 @@ impl Operation {
                 }
                 service.request(&["api", "sessions"], Some(data), false)
             }
-            Self::Acquire { id } => {
-                service.request(&["api", "sessions", &id, "acquire"], Some(json!({})), false)
+            Self::Acquire { id, force } => {
+                let body = if force {
+                    json!({"force": true})
+                } else {
+                    json!({})
+                };
+                service.request(&["api", "sessions", &id, "acquire"], Some(body), false)
             }
             Self::Renew { id } => {
                 service.request(&["api", "sessions", &id, "renew"], Some(json!({})), true)

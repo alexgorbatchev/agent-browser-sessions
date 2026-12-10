@@ -238,19 +238,28 @@ pub async fn get_profile(
     let view = st.get(&h, &id).await?.view();
     Ok(Json(with_sign_in_url(&st, &view)?))
 }
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcquireOptions {
+    #[serde(default)]
+    force: bool,
+}
+
 pub async fn acquire(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    body: Option<Json<AcquireOptions>>,
 ) -> Result<Json<Receipt>> {
-    claim(&st, &h, &id, false).await
+    let force = body.is_some_and(|Json(opts)| opts.force);
+    claim(&st, &h, &id, false, force).await
 }
 pub async fn takeover(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response> {
-    let receipt = claim(&st, &h, &id, true).await?;
+    let receipt = claim(&st, &h, &id, true, false).await?;
     Ok((
         [(header::SET_COOKIE, desktop::cookie(&id, &receipt.lease_id)?)],
         receipt,
@@ -258,17 +267,24 @@ pub async fn takeover(
         .into_response())
 }
 
-async fn claim(st: &Shared, h: &HeaderMap, id: &str, human: bool) -> Result<Json<Receipt>> {
+async fn claim(
+    st: &Shared,
+    h: &HeaderMap,
+    id: &str,
+    human: bool,
+    force: bool,
+) -> Result<Json<Receipt>> {
     let p = st.access.auth(h)?;
     if human {
         p.require_operator()?
     }
     let mut s = st.get(h, id).await?;
     s.expire();
-    if let Some(existing) = &s.lease
-        && (existing.human || !human)
-    {
-        return Err(busy());
+    if let Some(existing) = &s.lease {
+        let same_agent = !human && force && !existing.human && existing.user == p.name;
+        if (existing.human || !human) && !same_agent {
+            return Err(busy());
+        }
     }
     if s.record.needs_sign_in && !human {
         return Err(private());

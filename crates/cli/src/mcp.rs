@@ -42,6 +42,15 @@ struct SessionId {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct AcquireRequest {
+    /// ID from provisioning or the session list.
+    id: String,
+    /// Set true only to immediately replace an orphaned lease held by your own grant (never preempts human control or another grant).
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct Lease {
     /// ID of the session the lease belongs to.
     id: String,
@@ -454,16 +463,17 @@ impl Sessions {
     }
 
     #[tool(
-        description = "Acquire exclusive agent control of a signed-in session. Returns lease_id plus an ephemeral read-only view_token and frame_url to download raw PNG frames (Authorization: Bearer <view_token>) while the lease is active. Keep lease_id and view_token private. Renew before expires_at and release promptly when done.",
+        description = "Acquire exclusive agent control of a signed-in session. Returns lease_id plus an ephemeral read-only view_token and frame_url to download raw PNG frames (Authorization: Bearer <view_token>) while the lease is active. Pass force=true only to immediately reclaim an orphaned lease held by your own grant (never preempts human control or another grant). Keep lease_id and view_token private. Active actions automatically slide the 90-second lease; release promptly when done.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
-    async fn acquire_session(&self, Parameters(a): Parameters<SessionId>) -> ToolResult {
+    async fn acquire_session(&self, Parameters(a): Parameters<AcquireRequest>) -> ToolResult {
         self.call(move |s| {
-            s.send(
-                &["api", "sessions", &a.id, "acquire"],
-                Some(json!({})),
-                None,
-            )
+            let body = if a.force {
+                json!({"force": true})
+            } else {
+                json!({})
+            };
+            s.send(&["api", "sessions", &a.id, "acquire"], Some(body), None)
         })
         .await
     }

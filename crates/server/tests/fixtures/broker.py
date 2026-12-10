@@ -234,6 +234,14 @@ def run(tmp):
         session("/programmatic", {"kind": "snapshot"}, READER, lease, status=400)
         session("/visual", {"kind": "screenshot"}, PROVISIONER, lease, status=404)
         session("/acquire", {}, EDITOR, status=409)
+        session("/acquire", {"force": True}, EDITOR, status=409)
+        reclaimed = session("/acquire", {"force": True}, READER)
+        assert reclaimed["lease_id"] != lease
+        session("/renew", {}, READER, lease, status=409)
+        request("/api/sessions/orders/frame", token=view_token, status=401)
+        lease = reclaimed["lease_id"]
+        view_token = reclaimed["view_token"]
+        assert request("/api/sessions/orders/frame", token=view_token).startswith(b"\x89PNG")
         session("/renew", {}, EDITOR, lease, status=409)
         session("/renew", {}, READER, status=400)
         assert session("/renew", {}, READER, lease)["lease_id"] == lease
@@ -294,6 +302,8 @@ def run(tmp):
         assert session("/renew", {}, lease=human, capture_headers=renew_headers)["lease_id"] == human
         assert cookie_ticket(renew_headers, "sessions_desktop") == human
         session("/takeover", {}, status=409)
+        session("/acquire", {"force": True}, EDITOR, status=409)
+        session("/acquire", {"force": True}, ADMIN, status=409)
         session("/action", {"action": "read"}, EDITOR, lease, status=409)
         session("/visual", click, EDITOR, lease, status=409)
         session("/programmatic", {"kind": "snapshot"}, EDITOR, lease, status=409)

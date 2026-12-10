@@ -591,7 +591,7 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
         ),
         (
             "/api/sessions/orders/acquire",
-            Some(json!({})),
+            Some(json!({"force":true})),
             false,
             200,
             json!({"lease_id":"test-lease"}),
@@ -746,7 +746,7 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
     assert_eq!(scrolled["structuredContent"]["ok"], true);
     let released = call(13, "release_session", lease.clone());
     assert_eq!(released["structuredContent"]["ok"], true);
-    let acquired = call(14, "acquire_session", session);
+    let acquired = call(14, "acquire_session", json!({"id":"orders","force":true}));
     assert_eq!(acquired["structuredContent"]["lease_id"], "test-lease");
     let handoff = call(15, "request_sign_in", lease);
     assert_eq!(handoff["structuredContent"]["sign_in_url"], sign_in_url);
