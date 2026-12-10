@@ -31,9 +31,18 @@ polls = 0
 
 def script(expression):
     global polls
+    if "__abs_ok" in expression:
+        if "throw " in expression:
+            return {"__exception__": "ReferenceError: boom is not defined"}
+        if "circular" in expression:
+            return {"__abs_err": "unserializable"}
+        return {"__abs_ok": True, "value": {"count": 2}}
     body, args = expression.rsplit("}).apply(null, ", 1)
     args = json.loads(args[:-1])
     if "const challenge" in body:
+        if "selOk" in body:
+            matched = args[2] != ".never" and args[3] != "missing-text"
+            return {"state": "matched" if matched else "waiting", "url": url}
         ready = args[0] != ".missing" and "/signed-out" not in url
         challenge = "/signed-out" in url
         if args[0] == ".account-only":
@@ -55,6 +64,8 @@ def script(expression):
         return {"x": 0, "y": 0, "width": 1280, "height": 800, "scale": 0.25}
     if "window.scrollBy" in body:
         return None
+    if "el.scrollBy" in body:
+        return "ok" if args[0] == ".list" else "not_found"
     if "HTMLInputElement" in body:
         if args[0] == "#memo":
             return "ok"
@@ -87,7 +98,10 @@ def handle(request):
               "params": {"name": "DOMContentLoaded", "loaderId": str(loader)}})
         return {"loaderId": str(loader)}
     if method == "Runtime.evaluate":
-        return {"result": {"value": script(params["expression"])}}
+        val = script(params["expression"])
+        if isinstance(val, dict) and "__exception__" in val:
+            return {"exceptionDetails": {"exception": {"description": val["__exception__"]}}}
+        return {"result": {"value": val}}
     if method == "Page.captureScreenshot":
         return {"data": FRAME}
     if method in ("Page.enable", "Page.setLifecycleEventsEnabled", "Input.dispatchMouseEvent",

@@ -548,18 +548,39 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             json!({"ok":true}),
         ),
         (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"wait","selector":"main","timeout_ms":5000})),
+            true,
+            200,
+            json!({"ok":true,"url":"https://example.org/orders"}),
+        ),
+        (
+            "/api/sessions/orders/action",
+            Some(json!({"action":"eval","script":"return document.title"})),
+            true,
+            200,
+            json!({"value":"Orders"}),
+        ),
+        (
             "/api/sessions/orders/visual",
-            Some(json!({"kind":"screenshot"})),
+            Some(json!({"kind":"click","x":100,"y":120})),
             true,
             200,
             json!({"png":"iVBORw0KGgo="}),
         ),
         (
             "/api/sessions/orders/programmatic",
-            Some(json!({"kind":"snapshot"})),
+            Some(json!({"kind":"snapshot","selector":"main","compact":true,"depth":4})),
             true,
             200,
             json!({"snapshot":"- button Apply [ref=e1]"}),
+        ),
+        (
+            "/api/sessions/orders/programmatic",
+            Some(json!({"kind":"scroll","direction":"down","amount":500})),
+            true,
+            200,
+            json!({"ok":true}),
         ),
         (
             "/api/sessions/orders/release",
@@ -676,30 +697,53 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
         }),
     );
     assert_eq!(filled["structuredContent"]["ok"], true);
-    let image = call(
+    let waited = call(
+        18,
+        "browser_action",
+        json!({
+            "id":"orders","lease_id":"test-lease",
+            "action":{"kind":"wait","selector":"main","timeout_ms":5000}
+        }),
+    );
+    assert_eq!(waited["structuredContent"]["ok"], true);
+    let evaluated = call(
+        19,
+        "browser_action",
+        json!({
+            "id":"orders","lease_id":"test-lease",
+            "action":{"kind":"eval","script":"return document.title"}
+        }),
+    );
+    assert_eq!(evaluated["structuredContent"]["value"], "Orders");
+    let clicked = call(
         16,
         "visual_browser_action",
         json!({
-            "id":"orders","lease_id":"test-lease","action":{"kind":"screenshot"}
+            "id":"orders","lease_id":"test-lease","action":{"kind":"click","x":100,"y":120}
         }),
     );
-    assert_eq!(
-        image["content"],
-        json!([{
-            "type":"image","mimeType":"image/png","data":"iVBORw0KGgo="
-        }])
-    );
+    assert_eq!(clicked["structuredContent"]["ok"], true);
     let dom = call(
         17,
         "programmatic_browser_action",
         json!({
-            "id":"orders","lease_id":"test-lease","action":{"kind":"snapshot"}
+            "id":"orders","lease_id":"test-lease",
+            "action":{"kind":"snapshot","selector":"main","compact":true,"depth":4}
         }),
     );
     assert_eq!(
         dom["structuredContent"]["snapshot"],
         "- button Apply [ref=e1]"
     );
+    let scrolled = call(
+        20,
+        "programmatic_browser_action",
+        json!({
+            "id":"orders","lease_id":"test-lease",
+            "action":{"kind":"scroll","direction":"down","amount":500}
+        }),
+    );
+    assert_eq!(scrolled["structuredContent"]["ok"], true);
     let released = call(13, "release_session", lease.clone());
     assert_eq!(released["structuredContent"]["ok"], true);
     let acquired = call(14, "acquire_session", session);

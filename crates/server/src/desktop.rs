@@ -324,7 +324,7 @@ fn allowed_asset(asset: &str, websocket: bool) -> bool {
 }
 
 pub async fn viewer(State(st): State<Shared>, request: Request) -> Result<Response> {
-    let denied = || Error(StatusCode::NOT_FOUND, "private viewer unavailable");
+    let denied = || Error::new(StatusCode::NOT_FOUND, "private viewer unavailable");
     let (id, asset) = request
         .uri()
         .path()
@@ -369,7 +369,7 @@ pub async fn viewer(State(st): State<Shared>, request: Request) -> Result<Respon
 }
 
 pub async fn watch_viewer(State(st): State<Shared>, request: Request) -> Result<Response> {
-    let denied = || Error(StatusCode::NOT_FOUND, "watch viewer unavailable");
+    let denied = || Error::new(StatusCode::NOT_FOUND, "watch viewer unavailable");
     let (id, asset) = request
         .uri()
         .path()

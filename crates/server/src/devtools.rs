@@ -101,6 +101,17 @@ impl DevTools {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        self.call_with_timeout(session, method, params, DEADLINE)
+            .await
+    }
+
+    pub async fn call_with_timeout(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value> {
         ensure!(self.healthy, "Chromium DevTools pipe is unavailable");
         let id = self.next_id;
         self.next_id += 1;
@@ -113,7 +124,7 @@ impl DevTools {
         // If the operation is cancelled or the stream fails mid-message, retire
         // the connection instead of sending commands on an uncertain byte stream.
         self.healthy = false;
-        let response = timeout(DEADLINE, async {
+        let response = timeout(limit, async {
             self.stream.write_all(&bytes).await?;
             loop {
                 let response = self.message().await?;

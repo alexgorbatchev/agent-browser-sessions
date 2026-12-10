@@ -74,12 +74,50 @@ enum Operation {
     Release { id: String },
     /// Read the current page under the current lease.
     Read { id: String },
-    /// Navigate the leased browser to a URL.
-    Navigate { id: String, url: Url },
+    /// Navigate the leased browser to a URL, optionally waiting for a selector or text.
+    Navigate {
+        id: String,
+        url: Url,
+        /// Optional CSS selector to wait for after navigation.
+        #[arg(long)]
+        wait_selector: Option<String>,
+        /// Optional visible text to wait for after navigation.
+        #[arg(long)]
+        wait_text: Option<String>,
+        /// Wait timeout in milliseconds (1-30000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Wait for a visible CSS selector, text, or bounded delay under the current lease.
+    Wait {
+        id: String,
+        #[arg(long)]
+        selector: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Scroll the page or a matching scrollable container under the current lease.
+    Scroll {
+        id: String,
+        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        x: i32,
+        #[arg(long, default_value_t = 500, allow_hyphen_values = true)]
+        y: i32,
+        #[arg(long)]
+        selector: Option<String>,
+    },
     /// Click an element identified by its CSS selector.
     Click { id: String, selector: String },
     /// Fill an element with the exact UTF-8 text supplied on stdin.
     Fill { id: String, selector: String },
+    /// Evaluate an async JavaScript function body supplied on stdin (requires allow_eval).
+    Eval {
+        id: String,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
     /// Pause for human authentication.
     Challenge { id: String },
     /// Print installation instructions for the companion skill.
@@ -246,8 +284,49 @@ impl Operation {
                 let (id, data) = match command {
                     Self::CheckCandidates { id } => (id, json!({"action":"check_candidates"})),
                     Self::Read { id } => (id, json!({"action":"read"})),
-                    Self::Navigate { id, url } => {
-                        (id, json!({"action":"navigate","url":url.as_str()}))
+                    Self::Navigate {
+                        id,
+                        url,
+                        wait_selector,
+                        wait_text,
+                        timeout_ms,
+                    } => {
+                        let mut body = json!({"action":"navigate","url":url.as_str()});
+                        if let Some(s) = wait_selector {
+                            body["wait_selector"] = s.into();
+                        }
+                        if let Some(t) = wait_text {
+                            body["wait_text"] = t.into();
+                        }
+                        if let Some(ms) = timeout_ms {
+                            body["timeout_ms"] = ms.into();
+                        }
+                        (id, body)
+                    }
+                    Self::Wait {
+                        id,
+                        selector,
+                        text,
+                        timeout_ms,
+                    } => {
+                        let mut body = json!({"action":"wait"});
+                        if let Some(s) = selector {
+                            body["selector"] = s.into();
+                        }
+                        if let Some(t) = text {
+                            body["text"] = t.into();
+                        }
+                        if let Some(ms) = timeout_ms {
+                            body["timeout_ms"] = ms.into();
+                        }
+                        (id, body)
+                    }
+                    Self::Scroll { id, x, y, selector } => {
+                        let mut body = json!({"action":"scroll","x":x,"y":y});
+                        if let Some(s) = selector {
+                            body["selector"] = s.into();
+                        }
+                        (id, body)
                     }
                     Self::Click { id, selector } => {
                         (id, json!({"action":"click","selector":selector}))
@@ -262,6 +341,21 @@ impl Operation {
                             return Err("field value exceeds 65536 bytes".into());
                         }
                         (id, json!({"action":"fill","selector":selector,"text":text}))
+                    }
+                    Self::Eval { id, timeout_ms } => {
+                        if io::stdin().is_terminal() {
+                            return Err("pipe the JavaScript body to stdin".into());
+                        }
+                        let mut script = String::new();
+                        io::stdin().take(65537).read_to_string(&mut script)?;
+                        if script.trim().is_empty() || script.len() > 65536 {
+                            return Err("script must be between 1 and 65536 bytes".into());
+                        }
+                        let mut body = json!({"action":"eval","script":script});
+                        if let Some(ms) = timeout_ms {
+                            body["timeout_ms"] = ms.into();
+                        }
+                        (id, body)
                     }
                     Self::Challenge { id } => (id, json!({"action":"challenge"})),
                     _ => return Err("unexpected local operation".into()),

@@ -39,7 +39,7 @@ impl Entry {
     }
 }
 pub fn io_error() -> Error {
-    Error(
+    Error::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "failed to persist session metadata",
     )
@@ -124,7 +124,7 @@ impl Store {
                     return Ok((false, existing.view()));
                 }
             }
-            return Err(Error(StatusCode::CONFLICT, "profile already exists"));
+            return Err(Error::new(StatusCode::CONFLICT, "profile already exists"));
         }
         let mut session = Session::new(
             profile,
@@ -141,7 +141,7 @@ impl Store {
     }
     pub async fn get(&self, h: &HeaderMap, id: &str) -> Result<OwnedMutexGuard<Session>> {
         let p = self.access.auth(h)?;
-        let nf = || Error(StatusCode::NOT_FOUND, "profile unavailable");
+        let nf = || Error::new(StatusCode::NOT_FOUND, "profile unavailable");
         let handle = self
             .sessions
             .read()

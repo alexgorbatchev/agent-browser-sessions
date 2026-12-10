@@ -115,7 +115,7 @@ def run(tmp):
     ]))
     extra_grants = json.dumps([
         {"name": "editor", "token": EDITOR, "sessions": ["orders", "healthy"],
-         "allow_input": True, "allow_provision": True, "manage_existing": True},
+         "allow_input": True, "allow_eval": True, "allow_provision": True, "manage_existing": True},
     ])
     hook = HTTPServer(("127.0.0.1", 0), Notice)
     hook.events = []
@@ -176,9 +176,10 @@ def run(tmp):
         request("/api/sessions", token=None, status=401)
         request("/api/whoami", token="bad", status=401)
         assert request("/api/whoami", token=READER) == {
-            "name": "reporter", "role": "agent", "allow_input": False, "allow_visual_input": False,
+            "name": "reporter", "role": "agent", "allow_input": False, "allow_visual_input": False, "allow_eval": False,
         }
         assert request("/api/whoami", token=EDITOR)["allow_input"]
+        assert request("/api/whoami", token=EDITOR)["allow_eval"]
         request("/api/sessions", PROFILE, READER, status=403)
         request("/api/sessions", {**PROFILE, "url": "https://127.0.0.1"}, status=400)
         request("/api/sessions", {**PROFILE, "url": "https://example.org", "refresh_seconds": 1}, status=400)
@@ -237,10 +238,16 @@ def run(tmp):
         session("/renew", {}, READER, status=400)
         assert session("/renew", {}, READER, lease)["lease_id"] == lease
         assert session("/action", {"action": "read"}, READER, lease)["text"] == "Orders"
-        for cmd in [{"action": "click", "selector": "button"}, {"action": "fill", "selector": "#memo", "text": "a"}]:
+        for cmd in [{"action": "click", "selector": "button"},
+                    {"action": "fill", "selector": "#memo", "text": "a"},
+                    {"action": "scroll", "x": 0, "y": 100},
+                    {"action": "eval", "script": "return 1"}]:
             session("/action", cmd, READER, lease, status=403)
         session("/action", {"action": "navigate", "url": "https://other.example/"}, READER, lease, status=400)
-        session("/action", {"action": "navigate", "url": "https://example.org/orders"}, READER, lease)
+        session("/action", {"action": "navigate", "url": "https://example.org/orders", "wait_selector": "main", "timeout_ms": 500}, READER, lease)
+        session("/action", {"action": "wait", "timeout_ms": 50}, READER, lease)
+        assert session("/action", {"action": "wait", "selector": "main", "text": "Orders", "timeout_ms": 500}, READER, lease)["ok"] is True
+        session("/action", {"action": "wait", "selector": ".never", "timeout_ms": 200}, READER, lease, status=408)
         session("/action", {"action": "pointer", "x": 8, "y": 8}, READER, lease, status=400)
         assert session("/thumbnail", token=READER) == session("/thumbnail", token=READER)
         session("/watch", token=READER)
@@ -263,10 +270,16 @@ def run(tmp):
         lease = session("/acquire", {}, EDITOR)["lease_id"]
         session("/visual", click, EDITOR, lease, status=403)
         session("/action", {"action": "click", "selector": "a"}, EDITOR, lease)
-        assert "clickable" in session("/action", {"action": "click", "selector": ".blocked"}, EDITOR, lease, status=400)["error"]
+        assert "clickable" in session("/action", {"action": "click", "selector": ".blocked", "timeout_ms": 200}, EDITOR, lease, status=400)["error"]
         session("/action", {"action": "fill", "selector": "#memo", "text": "notes"}, EDITOR, lease)
-        assert "editable" in session("/action", {"action": "fill", "selector": "#file", "text": "notes"}, EDITOR, lease, status=400)["error"]
-        assert "not found" in session("/action", {"action": "fill", "selector": ".missing", "text": "notes"}, EDITOR, lease, status=400)["error"]
+        assert "editable" in session("/action", {"action": "fill", "selector": "#file", "text": "notes", "timeout_ms": 200}, EDITOR, lease, status=400)["error"]
+        assert "not found" in session("/action", {"action": "fill", "selector": ".missing", "text": "notes", "timeout_ms": 200}, EDITOR, lease, status=400)["error"]
+        session("/action", {"action": "scroll", "x": 0, "y": 400}, EDITOR, lease)
+        session("/action", {"action": "scroll", "x": 0, "y": 400, "selector": ".list"}, EDITOR, lease)
+        assert "not found" in session("/action", {"action": "scroll", "x": 0, "y": 400, "selector": ".missing"}, EDITOR, lease, status=400)["error"]
+        assert session("/action", {"action": "eval", "script": "return {count: 2}"}, EDITOR, lease)["value"] == {"count": 2}
+        assert "boom" in session("/action", {"action": "eval", "script": "throw new ReferenceError('boom')"}, EDITOR, lease, status=400)["error"]
+        assert "JSON-serializable" in session("/action", {"action": "eval", "script": "return circular"}, EDITOR, lease, status=400)["error"]
         assert session("")["lease_expires_at"] > 0
         watch_headers = {}
         request("/watch/orders/ticket", {}, token=READER, capture_headers=watch_headers)

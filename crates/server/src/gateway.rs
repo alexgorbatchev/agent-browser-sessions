@@ -68,14 +68,20 @@ pub async fn authenticate(
         bool::from(gateway.key_hash.ct_eq(&hash))
     }) && headers.get("x-forwarded-user") == Some(&gateway.user);
     if !trusted {
-        return Err(Error(StatusCode::UNAUTHORIZED, "operator sign-in required"));
+        return Err(Error::new(
+            StatusCode::UNAUTHORIZED,
+            "operator sign-in required",
+        ));
     }
     if !request.method().is_safe()
         && !headers.get(header::ORIGIN).is_some_and(|origin| {
             origin.as_bytes() == gateway.base.origin().ascii_serialization().as_bytes()
         })
     {
-        return Err(Error(StatusCode::FORBIDDEN, "same-origin sign-in required"));
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "same-origin sign-in required",
+        ));
     }
     request
         .headers_mut()

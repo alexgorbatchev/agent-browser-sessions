@@ -1,6 +1,10 @@
 use crate::{
-    access::{Error, Result, bad, busy, fail, private},
-    browser::{Browser, CHECK_READY_WAIT, GUEST_CHECK_WAIT},
+    access::{Error, Result, bad, bad_detail, busy, fail, private},
+    browser::{
+        Browser, CHECK_READY_WAIT, DEFAULT_ACTION_WAIT_MS, DEFAULT_EVAL_TIMEOUT_MS,
+        DEFAULT_WAIT_MS, ElementError, EvalError, GUEST_CHECK_WAIT, MAX_ACTION_WAIT_MS,
+        MAX_EVAL_TIMEOUT_MS, MAX_WAIT_MS,
+    },
     desktop,
     egress::website,
     session::{Lease, Profile, Receipt, Session, View, WATCH_TTL, now},
@@ -20,7 +24,7 @@ use std::time::{Duration, Instant};
 pub async fn who(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Value>> {
     let p = st.access.auth(&h)?;
     Ok(Json(
-        json!({"name":p.name,"role":if p.operator{"operator"}else{"agent"},"allow_input":p.allow_input,"allow_visual_input":p.allow_visual_input}),
+        json!({"name":p.name,"role":if p.operator{"operator"}else{"agent"},"allow_input":p.allow_input,"allow_visual_input":p.allow_visual_input,"allow_eval":p.allow_eval}),
     ))
 }
 pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<View>>> {
@@ -72,19 +76,34 @@ pub async fn provision(
     Ok((status, Json(with_sign_in_url(&st, &profile)?)))
 }
 
-fn element_error(err: crate::browser::ElementError) -> Error {
+fn element_error(err: ElementError) -> Error {
     match err {
-        crate::browser::ElementError::WrongOrigin => {
-            bad("element action must stay on the profile's origin")
-        }
-        crate::browser::ElementError::NotFound => bad("selector not found on the approved site"),
-        crate::browser::ElementError::NotClickable => {
-            bad("element is not clickable on the approved site")
-        }
-        crate::browser::ElementError::NotEditable => {
-            bad("expected an editable text field on the approved site")
-        }
+        ElementError::WrongOrigin => bad("element action must stay on the profile's origin"),
+        ElementError::NotFound => bad("selector not found on the approved site"),
+        ElementError::NotClickable => bad("element is not clickable on the approved site"),
+        ElementError::NotEditable => bad("expected an editable text field on the approved site"),
+        ElementError::WaitTimeout => Error::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "timed out waiting for page condition",
+        ),
     }
+}
+
+fn eval_error(err: EvalError) -> Error {
+    match err {
+        EvalError::WrongOrigin => bad("evaluation must stay on the profile's origin"),
+        EvalError::Unserializable => bad("evaluation result must be JSON-serializable"),
+        EvalError::TooLarge => bad("evaluation result exceeds 256 KiB limit"),
+        EvalError::Exception(msg) => bad_detail(msg),
+    }
+}
+
+fn bounded_ms(value: Option<u64>, default: u64, max: u64, msg: &'static str) -> Result<u64> {
+    let ms = value.unwrap_or(default);
+    if ms == 0 || ms > max {
+        return Err(bad(msg));
+    }
+    Ok(ms)
 }
 fn frame_url(st: &Shared, id: &str) -> Option<String> {
     let mut link = st.sign_in_base.as_ref()?.clone();
@@ -130,7 +149,7 @@ pub async fn setup_check(
     };
     profile.validate()?;
     let _verification = st.schedule_verifications.try_acquire().map_err(|_| {
-        Error(
+        Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "check verification is busy, retry shortly",
         )
@@ -394,16 +413,60 @@ async fn ensure_page(st: &Shared, s: &mut Session, page: &crate::browser::Page) 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Navigate { url: String },
-    Click { selector: String },
-    Fill { selector: String, text: String },
+    Navigate {
+        url: String,
+        #[serde(default)]
+        wait_selector: Option<String>,
+        #[serde(default)]
+        wait_text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Click {
+        selector: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Fill {
+        selector: String,
+        text: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Wait {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Eval {
+        script: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
     Read,
     CheckCandidates,
     Challenge,
-    Pointer { x: i32, y: i32 },
-    Text { text: String },
-    Key { key: String },
-    Scroll { x: i32, y: i32 },
+    Pointer {
+        x: i32,
+        y: i32,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+    Scroll {
+        #[serde(default)]
+        x: i32,
+        #[serde(default)]
+        y: i32,
+        #[serde(default)]
+        selector: Option<String>,
+    },
 }
 pub async fn action(
     State(st): State<Shared>,
@@ -414,10 +477,22 @@ pub async fn action(
     let p = st.access.auth(&h)?;
     let mut s = st.get(&h, &id).await?;
     let human = s.lease(&p.name, lease_header(&h)?)?.human;
-    if !p.allow_input && matches!(cmd, Action::Click { .. } | Action::Fill { .. }) {
-        return Err(Error(
+    if !human
+        && !p.allow_input
+        && matches!(
+            cmd,
+            Action::Click { .. } | Action::Fill { .. } | Action::Scroll { .. }
+        )
+    {
+        return Err(Error::new(
             StatusCode::FORBIDDEN,
             "this grant permits observation only",
+        ));
+    }
+    if matches!(cmd, Action::Eval { .. }) && !p.allow_eval {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "this grant does not permit JavaScript evaluation",
         ));
     }
     s.last_used = Instant::now();
@@ -434,11 +509,15 @@ pub async fn action(
         return Ok(Json(json!({"status":"needs_sign_in"})));
     }
     if !human {
+        if let Some(lease) = &mut s.lease {
+            lease.renew();
+        }
         let b = s.browser.as_ref().ok_or_else(fail)?;
         let page = b.page(&selector).await?;
         ensure_page(&st, &mut s, &page).await?;
     }
     let b = s.browser.as_ref().ok_or_else(fail)?;
+    let mut reply = json!({"ok": true});
     match cmd {
         Action::Read => {
             let (page, ready) = b.read(&origin, &selector).await?;
@@ -461,21 +540,120 @@ pub async fn action(
         Action::CheckCandidates if !human => {
             return Ok(Json(b.check_candidates(&origin).await?));
         }
-        Action::Navigate { url } => {
+        Action::Navigate {
+            url,
+            wait_selector,
+            wait_text,
+            timeout_ms,
+        } => {
             let target = website(&url).map_err(bad)?;
             if target.origin().ascii_serialization() != origin {
                 return Err(bad("navigation must stay on the profile's origin"));
             }
-            b.navigate(target.as_str()).await
+            let wait_ms = if wait_selector.is_some() || wait_text.is_some() {
+                Some(bounded_ms(
+                    timeout_ms,
+                    DEFAULT_WAIT_MS,
+                    MAX_WAIT_MS,
+                    "wait timeout must be between 1 and 30000 ms",
+                )?)
+            } else {
+                None
+            };
+            b.navigate(target.as_str()).await?;
+            if let Some(ms) = wait_ms {
+                reply = b
+                    .wait_until(
+                        &origin,
+                        wait_selector.as_deref(),
+                        wait_text.as_deref(),
+                        Duration::from_millis(ms),
+                    )
+                    .await?
+                    .map_err(element_error)?;
+            }
+            Ok(())
         }
-        Action::Click { selector } => {
-            if let Err(err) = b.click(&selector, &origin).await? {
+        Action::Wait {
+            selector,
+            text,
+            timeout_ms,
+        } => {
+            let default = if selector.is_some() || text.is_some() {
+                DEFAULT_WAIT_MS
+            } else {
+                1_000
+            };
+            let ms = bounded_ms(
+                timeout_ms,
+                default,
+                MAX_WAIT_MS,
+                "wait timeout must be between 1 and 30000 ms",
+            )?;
+            reply = b
+                .wait_until(
+                    &origin,
+                    selector.as_deref(),
+                    text.as_deref(),
+                    Duration::from_millis(ms),
+                )
+                .await?
+                .map_err(element_error)?;
+            Ok(())
+        }
+        Action::Click {
+            selector,
+            timeout_ms,
+        } => {
+            let ms = bounded_ms(
+                timeout_ms,
+                DEFAULT_ACTION_WAIT_MS,
+                MAX_ACTION_WAIT_MS,
+                "element wait timeout must be between 1 and 15000 ms",
+            )?;
+            if let Err(err) = b
+                .click(&selector, &origin, Duration::from_millis(ms))
+                .await?
+            {
                 return Err(element_error(err));
             }
             Ok(())
         }
-        Action::Fill { selector, text } => {
-            if let Err(err) = b.fill(&selector, &text, &origin).await? {
+        Action::Fill {
+            selector,
+            text,
+            timeout_ms,
+        } => {
+            let ms = bounded_ms(
+                timeout_ms,
+                DEFAULT_ACTION_WAIT_MS,
+                MAX_ACTION_WAIT_MS,
+                "element wait timeout must be between 1 and 15000 ms",
+            )?;
+            if let Err(err) = b
+                .fill(&selector, &text, &origin, Duration::from_millis(ms))
+                .await?
+            {
+                return Err(element_error(err));
+            }
+            Ok(())
+        }
+        Action::Eval { script, timeout_ms } => {
+            if script.trim().is_empty() || script.len() > 65_536 {
+                return Err(bad("script must be between 1 and 65536 bytes"));
+            }
+            let ms = bounded_ms(
+                timeout_ms,
+                DEFAULT_EVAL_TIMEOUT_MS,
+                MAX_EVAL_TIMEOUT_MS,
+                "evaluation timeout must be between 1 and 30000 ms",
+            )?;
+            let value = b.eval(&script, &origin, ms).await?.map_err(eval_error)?;
+            reply = json!({"value": value});
+            Ok(())
+        }
+        Action::Scroll { x, y, selector } => {
+            if let Err(err) = b.scroll(x, y, selector.as_deref(), &origin).await? {
                 return Err(element_error(err));
             }
             Ok(())
@@ -483,14 +661,13 @@ pub async fn action(
         Action::Pointer { x, y } if human => b.pointer(x, y).await,
         Action::Text { text } if human => b.text(&text).await,
         Action::Key { key } if human => b.key(&key).await,
-        Action::Scroll { x, y } if human => b.scroll(x, y).await,
         _ => return Err(bad("operator takeover required for interactive input")),
     }?;
     if !human {
         let page = b.page(&selector).await?;
         ensure_page(&st, &mut s, &page).await?;
     }
-    Ok(Json(json!({"ok":true})))
+    Ok(Json(reply))
 }
 pub async fn visual_action(
     State(st): State<Shared>,
@@ -507,7 +684,7 @@ pub async fn visual_action(
         return Err(private());
     }
     if action.sends_input() && !principal.allow_visual_input {
-        return Err(Error(
+        return Err(Error::new(
             StatusCode::FORBIDDEN,
             "this grant permits visual observation only",
         ));
@@ -516,6 +693,9 @@ pub async fn visual_action(
         return Err(bad(
             "visual input is outside the screen or contains unsupported text",
         ));
+    }
+    if let Some(lease) = &mut session.lease {
+        lease.renew();
     }
     let selector = session.profile.ready_selector.clone();
     let browser = session.browser.as_ref().ok_or_else(fail)?;
@@ -591,13 +771,16 @@ pub async fn programmatic_action(
         return Err(bad("programmatic tools are disabled for this profile"));
     }
     if action.sends_input() && !principal.allow_input {
-        return Err(Error(
+        return Err(Error::new(
             StatusCode::FORBIDDEN,
             "this grant permits observation only",
         ));
     }
     if !action.validate() {
-        return Err(bad("use an element reference from the current snapshot"));
+        return Err(bad("invalid programmatic browser action parameters"));
+    }
+    if let Some(lease) = &mut session.lease {
+        lease.renew();
     }
     let selector = session.profile.ready_selector.clone();
     let page = session
@@ -642,7 +825,7 @@ pub async fn frame_view(
     h: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response> {
-    let denied = || Error(StatusCode::UNAUTHORIZED, "valid lease view token required");
+    let denied = || Error::new(StatusCode::UNAUTHORIZED, "valid lease view token required");
     let token = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

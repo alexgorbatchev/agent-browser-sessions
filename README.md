@@ -32,13 +32,13 @@
 Download the tagged source distribution and start the service in its extracted directory. The Compose file builds the image and binds it to loopback.
 
 ```sh
-curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.23.tar.gz | tar xz
-cd agent-browser-sessions-0.1.23
+curl -fL https://github.com/alexgorbatchev/agent-browser-sessions/archive/refs/tags/v0.1.24.tar.gz | tar xz
+cd agent-browser-sessions-0.1.24
 (umask 077 && set -C && printf 'SESSIONS_ADMIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up --build -d
 ```
 
-On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.23`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
+On Linux amd64, you can replace `build: .` in Compose with `image: ghcr.io/alexgorbatchev/agent-browser-sessions:v0.1.24`, keep the supplied sandbox profile and volume settings, and start the service with `docker compose up -d`.
 
 Download the CLI archive for your OS and architecture, extract it, and put the executable on your PATH. The optional agent skill installs with `npx skills add alexgorbatchev/agent-browser-sessions --skill agent-browser-sessions`. [CLI releases](https://github.com/alexgorbatchev/agent-browser-sessions/releases)
 
@@ -98,7 +98,7 @@ services:
       - ./agents.json:/etc/sessions/agents.json:ro
 ```
 
-Use `--refresh-seconds` and `--ready-selector` when creating a profile to enable scheduled checks. Choose the site's authenticated landing page and a CSS selector visible on that page. Set `allow_input` to `true` only for jobs that need to click elements or fill fields.
+Use `--refresh-seconds` and `--ready-selector` when creating a profile to enable scheduled checks. Choose the site's authenticated landing page and a CSS selector visible on that page. Set `allow_input` to `true` only for jobs that need to click elements, scroll, or fill fields. Set `allow_eval` to `true` only for trusted grants permitted to evaluate arbitrary async JavaScript on the profile's origin.
 
 For agents that set up profiles, set `allow_provision` on the agent grant. A provisioning grant can start or resume a private profile setup and use the profiles it creates. Choose a distinct name for each agent and keep that name stable when rotating its token. Removing the grant revokes access to its profiles.
 

@@ -38,6 +38,15 @@ pub enum ElementError {
     NotFound,
     NotClickable,
     NotEditable,
+    WaitTimeout,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EvalError {
+    WrongOrigin,
+    Unserializable,
+    TooLarge,
+    Exception(String),
 }
 
 fn parse_element_error(code: Option<&str>) -> ElementError {
@@ -47,6 +56,19 @@ fn parse_element_error(code: Option<&str>) -> ElementError {
         Some("not_editable") => ElementError::NotEditable,
         _ => ElementError::NotClickable,
     }
+}
+
+fn exception_message(details: &Value) -> String {
+    let raw = details["exception"]["description"]
+        .as_str()
+        .or_else(|| details["text"].as_str())
+        .unwrap_or("JavaScript evaluation threw an exception");
+    let single_line = raw.lines().next().unwrap_or(raw).trim();
+    let mut clipped: String = single_line.chars().take(512).collect();
+    if clipped.is_empty() {
+        clipped = "JavaScript evaluation threw an exception".into();
+    }
+    clipped
 }
 
 const PAGE_STATE: &str = r#"
@@ -110,7 +132,13 @@ async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
 
 const SEED_FILE: &str = ".clearcote-seed";
 const PAGE_POLL_INTERVAL: Duration = Duration::from_millis(150);
-const ACTION_ELEMENT_WAIT: Duration = Duration::from_secs(3);
+pub const DEFAULT_ACTION_WAIT_MS: u64 = 8_000;
+pub const MAX_ACTION_WAIT_MS: u64 = 15_000;
+pub const DEFAULT_WAIT_MS: u64 = 10_000;
+pub const MAX_WAIT_MS: u64 = 30_000;
+pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 15_000;
+pub const MAX_EVAL_TIMEOUT_MS: u64 = 30_000;
+const MAX_EVAL_RESULT_BYTES: usize = 256 * 1024;
 pub const CHECK_READY_WAIT: Duration = Duration::from_secs(8);
 pub const GUEST_CHECK_WAIT: Duration = Duration::from_secs(4);
 
@@ -443,8 +471,9 @@ impl Browser {
         &self,
         selector: &str,
         origin: &str,
+        wait: Duration,
     ) -> Result<std::result::Result<(), ElementError>> {
-        let deadline = Instant::now() + ACTION_ELEMENT_WAIT;
+        let deadline = Instant::now() + wait;
         loop {
             let point = self
                 .script(
@@ -485,9 +514,10 @@ impl Browser {
         selector: &str,
         text: &str,
         origin: &str,
+        wait: Duration,
     ) -> Result<std::result::Result<(), ElementError>> {
         // Restrict fills to ordinary text controls in the approved document.
-        let deadline = Instant::now() + ACTION_ELEMENT_WAIT;
+        let deadline = Instant::now() + wait;
         loop {
             let result = self
                 .script(
@@ -525,6 +555,111 @@ impl Browser {
             )
             .await;
         }
+    }
+
+    pub async fn wait_until(
+        &self,
+        origin: &str,
+        selector: Option<&str>,
+        text: Option<&str>,
+        wait: Duration,
+    ) -> Result<std::result::Result<Value, ElementError>> {
+        if selector.is_none() && text.is_none() {
+            sleep(wait).await;
+            return Ok(Ok(json!({"ok": true})));
+        }
+        let script = format!(
+            r#"const page = (() => {{{PAGE_STATE}}})();
+            if (page.challenge || page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return {{state: "interrupted", url: page.url}};
+            let selOk = true;
+            if (arguments[2]) {{
+                let el;
+                try {{ el = document.querySelector(arguments[2]); }} catch {{ return {{state: "not_found", url: page.url}}; }}
+                selOk = !!el && el.getClientRects().length > 0;
+            }}
+            const textOk = !arguments[3] || (document.body?.innerText || '').includes(arguments[3]);
+            return {{state: selOk && textOk ? "matched" : "waiting", url: page.url}};"#
+        );
+        let deadline = Instant::now() + wait;
+        loop {
+            let reply = self
+                .script(
+                    &script,
+                    json!(["", origin, selector.unwrap_or(""), text.unwrap_or("")]),
+                )
+                .await?;
+            match reply["state"].as_str() {
+                Some("matched") => {
+                    return Ok(Ok(json!({"ok": true, "url": reply["url"]})));
+                }
+                Some("interrupted") => {
+                    return Ok(Ok(json!({"ok": false, "url": reply["url"]})));
+                }
+                Some("not_found") => return Ok(Err(ElementError::NotFound)),
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(Err(ElementError::WaitTimeout));
+            }
+            sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(PAGE_POLL_INTERVAL),
+            )
+            .await;
+        }
+    }
+
+    pub async fn eval(
+        &self,
+        script: &str,
+        origin: &str,
+        timeout_ms: u64,
+    ) -> Result<std::result::Result<Value, EvalError>> {
+        let origin_json = serde_json::to_string(origin)?;
+        let expression = format!(
+            r#"(async () => {{
+                if (location.origin !== {origin_json}) return {{ __abs_err: "wrong_origin" }};
+                const __run = async () => {{
+{script}
+                }};
+                const __timer = new Promise((_, reject) => setTimeout(() => reject(new Error("evaluation timed out")), {timeout_ms}));
+                const __val = await Promise.race([__run(), __timer]);
+                const __out = __val === undefined ? null : __val;
+                try {{ JSON.stringify(__out); }} catch {{ return {{ __abs_err: "unserializable" }}; }}
+                return {{ __abs_ok: true, value: __out }};
+            }})()"#
+        );
+        let result = self
+            .devtools
+            .lock()
+            .await
+            .call_with_timeout(
+                Some(&self.session),
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                    "timeout": timeout_ms,
+                }),
+                Duration::from_millis(timeout_ms.saturating_add(3_000)),
+            )
+            .await?;
+        if let Some(details) = result.get("exceptionDetails") {
+            return Ok(Err(EvalError::Exception(exception_message(details))));
+        }
+        let envelope = &result["result"]["value"];
+        match envelope["__abs_err"].as_str() {
+            Some("wrong_origin") => return Ok(Err(EvalError::WrongOrigin)),
+            Some("unserializable") => return Ok(Err(EvalError::Unserializable)),
+            _ => {}
+        }
+        let value = envelope["value"].clone();
+        if serde_json::to_vec(&value)?.len() > MAX_EVAL_RESULT_BYTES {
+            return Ok(Err(EvalError::TooLarge));
+        }
+        Ok(Ok(value))
     }
     pub async fn pointer(&self, x: i32, y: i32) -> Result<()> {
         self.cmd(
@@ -574,10 +709,36 @@ impl Browser {
         Ok(())
     }
 
-    pub async fn scroll(&self, x: i32, y: i32) -> Result<()> {
-        self.script("window.scrollBy(arguments[0],arguments[1]);", json!([x, y]))
+    pub async fn scroll(
+        &self,
+        x: i32,
+        y: i32,
+        selector: Option<&str>,
+        origin: &str,
+    ) -> Result<std::result::Result<(), ElementError>> {
+        let Some(selector) = selector else {
+            self.script("window.scrollBy(arguments[0],arguments[1]);", json!([x, y]))
+                .await?;
+            return Ok(Ok(()));
+        };
+        let status = self
+            .script(
+                r#"
+                if (location.origin !== arguments[3]) return "wrong_origin";
+                let el;
+                try { el = document.querySelector(arguments[0]); } catch { return "not_found"; }
+                if (!el) return "not_found";
+                el.scrollBy(arguments[1], arguments[2]);
+                return "ok";
+                "#,
+                json!([selector, x, y, origin]),
+            )
             .await?;
-        Ok(())
+        if status == "ok" {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(parse_element_error(status.as_str())))
+        }
     }
     pub async fn screenshot(&self, thumbnail: bool) -> Result<Vec<u8>> {
         let mut params = json!({"format":"png","captureBeyondViewport":false});
@@ -706,6 +867,21 @@ mod tests {
     }
 
     #[test]
+    fn formats_eval_exception_messages() {
+        assert_eq!(
+            exception_message(
+                &json!({"exception": {"description": "ReferenceError: x is not defined\n    at <anonymous>:1:1"}})
+            ),
+            "ReferenceError: x is not defined"
+        );
+        assert_eq!(exception_message(&json!({"text": "Uncaught"})), "Uncaught");
+        assert_eq!(
+            exception_message(&json!({})),
+            "JavaScript evaluation threw an exception"
+        );
+    }
+
+    #[test]
     fn parses_element_error_codes() {
         assert_eq!(
             parse_element_error(Some("wrong_origin")),
@@ -769,7 +945,17 @@ mod tests {
             let value = browser.script("return document.querySelector('input').value", json!([])).await?;
             assert_eq!(value, "hello");
             let lease = uuid::Uuid::new_v4().to_string();
-            let reply = browser.agent_browser(&lease, crate::programmatic::Action::Snapshot).await?;
+            let reply = browser
+                .agent_browser(
+                    &lease,
+                    crate::programmatic::Action::Snapshot {
+                        selector: None,
+                        compact: false,
+                        depth: None,
+                        interactive: true,
+                    },
+                )
+                .await?;
             let snapshot = reply["snapshot"].as_str().context("missing snapshot")?;
             let button = snapshot.lines().find(|line| line.contains("Apply")).context("missing Apply button")?;
             let (_, reference) = button.split_once("[ref=").context("missing button reference")?;
