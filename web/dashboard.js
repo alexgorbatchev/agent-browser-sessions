@@ -26,6 +26,11 @@ const cardViews = new Map();
 const frames = new Map();
 
 const selected = () => signInId ?? location.hash.match(/^#\/sessions\/([a-zA-Z0-9_-]+)$/)?.[1];
+// Activity pages: "#/activity" covers every visible session, "#/sessions/ID/activity" one profile.
+const activityRoute = () => {
+  const match = signInId ? null : location.hash.match(/^#\/(?:sessions\/([a-zA-Z0-9_-]+)\/)?activity$/);
+  return match && {id: match[1] ?? null};
+};
 const base = id => "/api/sessions/" + encodeURIComponent(id);
 const label = state => names[state] ?? "Unknown";
 const masked = state => state === "private" || (state === "needs_sign_in" && role !== "operator");
@@ -259,7 +264,7 @@ function signedOut({forget = true} = {}) {
   $("filter").value = "";
   if (forget) saveTab();
   $("auth").hidden = gatewayAuth;
-  $("sign-out").hidden = $("overview").hidden = $("detail").hidden = true;
+  $("sign-out").hidden = $("overview").hidden = $("detail").hidden = $("activity").hidden = true;
   $("credential").value = "";
   if (!gatewayAuth) $("credential").focus();
   closeActivity();
@@ -428,8 +433,9 @@ function setControlButton(text, done = false) {
 }
 
 function detail(session) {
-  $("session-activity").hidden = !session || !!signInId;
   const id = selected();
+  $("session-activity").hidden = !session || !!signInId;
+  $("session-activity").href = "#/sessions/" + encodeURIComponent(id) + "/activity";
   const title = session?.label ?? id;
   $("name").textContent = title;
   $("name").title = title;
@@ -658,7 +664,8 @@ async function update() {
     if (listError && $("notice").textContent === listError) message("notice");
     listError = "";
     sessions = next;
-    if (selected()) detail(sessions.find(s => s.id === selected()));
+    if (activityRoute()) activityScope();
+    else if (selected()) detail(sessions.find(s => s.id === selected()));
     else overview();
   } catch (error) {
     if (stamp === revision) {
@@ -680,13 +687,16 @@ function route() {
   if (control && control.id !== selected()) void abandon().catch(report);
   if (expiredControl && expiredControl.id !== selected()) expiredControl = null;
   if (!role) return;
-  const inDetail = !!selected();
+  const activity = activityRoute();
+  const inDetail = !activity && !!selected();
   document.body.classList.toggle("viewer-mode", inDetail);
-  $("overview").hidden = inDetail;
+  $("overview").hidden = inDetail || !!activity;
   $("detail").hidden = !inDetail;
+  $("activity").hidden = !activity;
   if (!inDetail) setStatusPanel(false);
   document.title = "Browser sessions";
-  if (inDetail) detail(sessions.find(s => s.id === selected()));
+  if (activity) openActivity(activity.id);
+  else if (inDetail) detail(sessions.find(s => s.id === selected()));
   else overview();
   startPolling();
   void update();
@@ -854,14 +864,21 @@ $("control").onclick = async () => {
 function closeActivity() {
   activityRequest++;
   $("activity-events").replaceChildren();
-  if ($("activity-dialog").open) $("activity-dialog").close();
 }
 
-function openActivity(session = null) {
-  activitySession = session;
-  $("activity-scope").textContent = session ? session.label + " · " + session.id : "All sessions";
+function activityScope() {
+  const session = activitySession && sessions.find(s => s.id === activitySession);
+  const name = session?.label ?? activitySession;
+  $("activity-scope").textContent = activitySession ? name + " · " + activitySession : "All sessions";
+  $("activity-back").href = activitySession ? "#/sessions/" + encodeURIComponent(activitySession) : "#/";
+  $("activity-back-label").textContent = activitySession ? name : "Sessions";
+  document.title = (activitySession ? name + " activity" : "Activity") + " · Browser sessions";
+}
+
+function openActivity(id) {
+  activitySession = id;
+  activityScope();
   $("activity-category").value = "";
-  $("activity-dialog").showModal();
   void loadActivity();
 }
 
@@ -906,23 +923,22 @@ async function loadActivity(older = false) {
   if (!older) {
     activityBefore = null;
     events.replaceChildren();
-    $("activity-feed").scrollTop = 0;
   }
   olderButton.disabled = true;
   olderButton.hidden = !activityBefore;
   message("activity-status", "Loading activity…");
   const filters = new URLSearchParams();
-  if (activitySession) filters.set("session_id", activitySession.id);
+  if (activitySession) filters.set("session_id", activitySession);
   if ($("activity-category").value) filters.set("category", $("activity-category").value);
   if (older && activityBefore) filters.set("before", activityBefore);
   try {
     const result = await request("/api/audit?" + filters);
-    if (stamp !== activityRequest || !$("activity-dialog").open) return;
+    if (stamp !== activityRequest) return;
     events.append(...result.events.map(activityRow));
     activityBefore = result.next_before;
     message("activity-status", events.childElementCount ? "" : "No activity recorded.");
   } catch (error) {
-    if (stamp !== activityRequest || !$("activity-dialog").open) return;
+    if (stamp !== activityRequest) return;
     if (error.status === 401) report(error);
     else message("activity-status", error.message);
   } finally {
@@ -933,25 +949,6 @@ async function loadActivity(older = false) {
   }
 }
 
-$("open-activity").onclick = () => openActivity();
-$("session-activity").onclick = () => {
-  const session = sessions.find(s => s.id === selected());
-  if (session) openActivity(session);
-};
-$("activity-dialog").addEventListener("close", () => {
-  if (!$("activity-dialog").open) closeActivity();
-});
-const activityFeed = $("activity-feed");
-const updateActivityScroll = () => {
-  const overflow = activityFeed.scrollHeight - activityFeed.clientHeight;
-  const cue = $("activity-scroll");
-  cue.hidden = overflow <= 1;
-  cue.style.visibility = activityFeed.scrollTop < overflow - 1 ? "" : "hidden";
-};
-const activityResize = new ResizeObserver(updateActivityScroll);
-activityResize.observe(activityFeed);
-activityResize.observe($("activity-events"));
-activityFeed.onscroll = updateActivityScroll;
 $("activity-category").onchange = $("refresh-activity").onclick = () => void loadActivity();
 $("older-activity").onclick = () => void loadActivity(true);
 

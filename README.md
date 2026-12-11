@@ -120,7 +120,7 @@ With external auth configured, opening `/` loads the full operator dashboard dir
 
 Each session card shows **Last accessed** and **Last refreshed** in the browser's local time. Access includes taking control, using the browser, and connecting a viewer. Refresh time records a completed scheduled check or a reload during sign-in verification or private handoff. A dash means no timestamp was recorded. The session list API returns the two timestamps as Unix seconds or `null`.
 
-Open **Activity** in the dashboard to review all visible sessions. Open **Activity** from a session to filter to that profile. Each event includes the time, actor, operation, outcome and a safe failure reason when available. Repeated status reads and preview requests within the same minute share a row with a request count and last-seen time.
+Open **Activity** in the dashboard to review all visible sessions on their own page (`#/activity`). Open **Activity** from a session to filter to that profile (`#/sessions/ID/activity`). Both pages can be bookmarked and survive reload. Each event includes the time, actor, operation, outcome and a safe failure reason when available. Repeated status reads and preview requests within the same minute share a row with a request count and last-seen time.
 
 The audit database lives under `SESSIONS_DATA_DIR` and survives broker restarts. It records session creation, provisioning, reads and settings updates, as well as credential checks, lease operations, viewer access and browser action types. It starts recording when the new broker starts. The broker has no session deletion operation. Audit entries omit request payloads, URLs, page contents, tokens and lease IDs.
 

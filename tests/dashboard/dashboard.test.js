@@ -564,9 +564,14 @@ test("reads global and per-session activity with filtering, paging and recovery"
   await page.getByLabel("Browser sessions access token").fill("fixture-token");
   await page.getByRole("button", {name: "Connect", exact: true}).click();
   await page.getByRole("link", {name: /Orders/}).waitFor();
-  await page.getByRole("button", {name: "Activity"}).click();
-  const dialog = page.getByRole("dialog", {name: "Activity"});
-  await dialog.getByText("No activity recorded.").waitFor();
+  await page.getByRole("link", {name: "Activity"}).click();
+  const activity = page.locator("#activity");
+  await activity.getByRole("heading", {name: "Activity"}).waitFor();
+  await activity.getByText("No activity recorded.").waitFor();
+  assert.equal(new URL(page.url()).hash, "#/activity");
+  assert.equal(await page.title(), "Activity · Browser sessions");
+  assert.equal(await page.locator("#overview").isVisible(), false);
+  assert.equal(await activity.getByText("All sessions").isVisible(), true);
   state.auditPage = {
     events: [
       {timestamp: 1780000000, last_timestamp: 1780000020, count: 4, actor: "operator", actor_role: "operator",
@@ -578,24 +583,52 @@ test("reads global and per-session activity with filtering, paging and recovery"
     ],
     next_before: 5,
   };
-  await dialog.getByLabel("Show").selectOption("access");
-  await dialog.getByText("Browser action · Fill field").waitFor();
-  await dialog.getByText("This grant permits observation only.").waitFor();
-  await dialog.getByText(/4 requests/).waitFor();
-  await dialog.getByText("No frame").waitFor();
-  await dialog.getByText("Unidentified · Viewer credential").waitFor();
+  await activity.getByLabel("Show").selectOption("access");
+  await activity.getByText("Browser action · Fill field").waitFor();
+  await activity.getByText("This grant permits observation only.").waitFor();
+  await activity.getByText(/4 requests/).waitFor();
+  await activity.getByText("No frame").waitFor();
+  await activity.getByText("Unidentified · Viewer credential").waitFor();
   assert.deepEqual(state.auditRequests.at(-1), {category: "access"});
-  await dialog.getByRole("button", {name: "Load older activity"}).click();
-  await dialog.getByText("Read session status").nth(1).waitFor();
+  await activity.getByRole("button", {name: "Load older activity"}).click();
+  await activity.getByText("Read session status").nth(1).waitFor();
   assert.deepEqual(state.auditRequests.at(-1), {category: "access", before: "5"});
-  await dialog.getByRole("button", {name: "Close"}).click();
+
+  // Polling keeps the loaded page intact instead of reloading the feed.
+  const requests = state.auditRequests.length;
+  await page.waitForTimeout(1500);
+  assert.equal(state.auditRequests.length, requests);
+  assert.equal(await activity.getByText("Read session status").count(), 2);
+
+  // The page survives reload and returns to the session list.
+  await page.reload();
+  await activity.getByText("Browser action · Fill field").waitFor();
+  assert.deepEqual(state.auditRequests.at(-1), {});
+  await activity.getByRole("link", {name: "Sessions"}).click();
+  await page.getByRole("link", {name: /Orders/}).waitFor();
+  assert.equal(await activity.isVisible(), false);
+
   await page.getByRole("link", {name: /Orders/}).click();
   state.auditError = 503;
   await page.locator("#session-activity").click();
-  await dialog.getByText("Audit unavailable").waitFor();
+  await activity.getByText("Audit unavailable").waitFor();
+  assert.equal(new URL(page.url()).hash, "#/sessions/orders/activity");
+  assert.equal(await page.title(), "Orders activity · Browser sessions");
+  assert.equal(await activity.getByText("Orders · orders").isVisible(), true);
+  assert.equal(await page.locator("#detail").isVisible(), false);
   assert.deepEqual(state.auditRequests.at(-1), {session_id: "orders"});
+  state.auditError = 0;
+  await activity.getByRole("button", {name: "Refresh"}).click();
+  await activity.getByText("Browser action · Fill field").waitFor();
+  await activity.getByRole("link", {name: "Orders"}).click();
+  await page.locator("#detail").waitFor();
+  assert.equal(new URL(page.url()).hash, "#/sessions/orders");
+
+  await page.goto("http://dashboard.test/#/sessions/missing/activity");
+  await activity.getByText("missing · missing").waitFor();
+  assert.deepEqual(state.auditRequests.at(-1), {session_id: "missing"});
   state.auditError = 401;
-  await dialog.getByRole("button", {name: "Refresh"}).click();
+  await activity.getByRole("button", {name: "Refresh"}).click();
   await page.getByRole("button", {name: "Connect", exact: true}).waitFor();
-  assert.equal(await dialog.count(), 0);
+  assert.equal(await activity.isVisible(), false);
 });
