@@ -92,6 +92,8 @@ pub struct Record {
     pub provisioned_by: Option<String>,
     pub last_checked: Option<u64>,
     pub last_synced: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_refreshed: Option<u64>,
     #[serde(default)]
     pub needs_sign_in: bool,
     #[serde(default)]
@@ -198,6 +200,7 @@ pub struct View {
     pub lease_expires_at: Option<u64>,
     pub last_checked: Option<u64>,
     pub last_synced: Option<u64>,
+    pub last_refreshed: Option<u64>,
     pub browser_running: bool,
     pub control_mode: &'static str,
     pub sign_in_state: &'static str,
@@ -411,6 +414,7 @@ impl Session {
             lease_expires_at: self.lease.as_ref().map(|l| now() + l.remaining().as_secs()),
             last_checked: self.record.last_checked,
             last_synced: self.record.last_synced,
+            last_refreshed: self.record.last_refreshed,
             browser_running: self.browser.is_some(),
             control_mode,
             sign_in_state,

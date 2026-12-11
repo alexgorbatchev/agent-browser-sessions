@@ -10,7 +10,7 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use rusqlite::{Connection, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -281,6 +281,17 @@ pub struct FailureReason(pub &'static str);
 
 pub struct Audit(Arc<tokio::sync::Mutex<Connection>>);
 
+// Exclude overview polling, ticket issuance/renewal, and attempts without browser access.
+const BROWSER_ACCESS: &str = "
+    category = 'access'
+    AND json_extract(entry, '$.outcome') = 'succeeded'
+    AND json_extract(entry, '$.status') != 204
+    AND json_extract(entry, '$.action') IN (
+        'acquire', 'takeover', 'release', 'abandon',
+        'browser_action', 'visual_action', 'programmatic_action',
+        'watch_frame', 'lease_frame', 'private_viewer', 'read_only_viewer'
+    )";
+
 impl Audit {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
@@ -298,7 +309,36 @@ impl Audit {
              CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
              CREATE INDEX IF NOT EXISTS events_category ON events(category, id);",
         )?;
+        db.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS events_browser_access
+             ON events(session_id, json_extract(entry, '$.last_timestamp') DESC)
+             WHERE {BROWSER_ACCESS}"
+        ))?;
         Ok(Self(Arc::new(tokio::sync::Mutex::new(db))))
+    }
+
+    pub async fn last_accessed(&self, ids: Vec<String>) -> anyhow::Result<HashMap<String, i64>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let db = self.0.clone().lock_owned().await;
+        let timestamps = tokio::task::spawn_blocking(move || -> rusqlite::Result<_> {
+            let mut statement = db.prepare_cached(&format!(
+                "SELECT json_extract(entry, '$.last_timestamp') AS accessed
+                 FROM events WHERE session_id = ? AND {BROWSER_ACCESS}
+                 ORDER BY accessed DESC LIMIT 1"
+            ))?;
+            let mut timestamps = HashMap::new();
+            for id in ids {
+                let timestamp = statement.query_row([&id], |row| row.get(0)).optional()?;
+                if let Some(timestamp) = timestamp {
+                    timestamps.insert(id, timestamp);
+                }
+            }
+            Ok(timestamps)
+        })
+        .await??;
+        Ok(timestamps)
     }
 
     async fn append(&self, event: Event, repeat: bool) {

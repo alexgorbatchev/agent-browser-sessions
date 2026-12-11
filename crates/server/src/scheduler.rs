@@ -74,6 +74,7 @@ pub async fn run(st: Shared) {
                                     s.record.notification = None;
                                 }
                                 s.record.last_synced = s.record.last_checked;
+                                s.record.last_refreshed = Some(now());
                                 s.record.last_check_result = Some(
                                     if s.record.check_verified {
                                         "verified"

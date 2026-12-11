@@ -57,6 +57,23 @@ function dateText(timestamp) {
   return timestamp ? new Date(timestamp * 1000).toLocaleString() : "";
 }
 
+function setCardTimestamp(value, timestamp) {
+  const time = value.querySelector("time");
+  const missing = timestamp == null;
+  time.hidden = missing;
+  value.querySelector("span").hidden = !missing;
+  if (missing) {
+    time.removeAttribute("datetime");
+    time.textContent = "";
+    return;
+  }
+  const date = new Date(timestamp * 1000);
+  const pad = part => String(part).padStart(2, "0");
+  const day = String(date.getFullYear()).padStart(4, "0") + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  time.dateTime = date.toISOString();
+  time.textContent = day + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+}
+
 function formatInterval(seconds) {
   return seconds % 60 === 0 ? (seconds / 60) + "m" : seconds + "s";
 }
@@ -302,6 +319,8 @@ function renderCard(session) {
   view.card.querySelector(".card-check").textContent = cardCheckHint(session);
   view.card.querySelector("h2").textContent = session.label;
   view.card.querySelector("p").textContent = session.controller || session.id;
+  setCardTimestamp(view.card.querySelector('[data-time="last_accessed"]'), session.last_accessed);
+  setCardTimestamp(view.card.querySelector('[data-time="last_refreshed"]'), session.last_refreshed);
   const running = browserRunning(session);
   if (session.status !== view.state || session.last_checked !== view.checked || running !== view.running) {
     view.sampled = false;

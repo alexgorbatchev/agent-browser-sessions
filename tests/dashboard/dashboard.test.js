@@ -21,8 +21,8 @@ after(async () => {
   }
 });
 
-async function fixture(t, {role = "operator", initial = [], signIn = "", gateway = Boolean(signIn)} = {}) {
-  const context = await browser.newContext({viewport: {width: 1280, height: 800}});
+async function fixture(t, {role = "operator", initial = [], signIn = "", gateway = Boolean(signIn), timezoneId} = {}) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}, timezoneId});
   const page = await context.newPage();
   if (measure) await page.coverage.startJSCoverage({resetOnNavigation: false});
   t.after(async () => {
@@ -193,6 +193,27 @@ const profiles = [
     check_verified: false, refresh_seconds: 0, ready_selector: "",
   },
 ];
+
+test("session cards show access and refresh times in the browser's local time and update on polling", async t => {
+  const access = "2026-01-02T07:05:00.000Z";
+  const refresh = "2026-07-05T07:07:00.000Z";
+  const {page, connect, sessions} = await fixture(t, {
+    timezoneId: "America/Los_Angeles",
+    initial: [{...profiles[1], last_accessed: Date.parse(access) / 1000}],
+  });
+  await connect();
+  const card = page.getByRole("link").filter({hasText: "Idle account"});
+  await card.getByText("Last accessed", {exact: true}).waitFor();
+  await card.getByText("Last refreshed", {exact: true}).waitFor();
+  assert.equal(await card.getByText("2026-01-01 23:05").getAttribute("datetime"), access);
+  assert.equal(await card.getByText("—", {exact: true}).filter({visible: true}).count(), 1);
+  sessions[0].last_refreshed = Date.parse(refresh) / 1000;
+  const updated = card.getByText("2026-07-05 00:07");
+  await updated.waitFor();
+  assert.equal(await updated.getAttribute("datetime"), refresh);
+  assert.equal(await card.getByText("—", {exact: true}).filter({visible: true}).count(), 0);
+  assert.equal(await card.getByText("2026-01-01 23:05").count(), 1);
+});
 
 test("operator previews a session awaiting sign-in, watches live via full-viewport Selkies, and loses previews during private control", async t => {
   const {page, connect, sessions, state} = await fixture(t, {initial: profiles});

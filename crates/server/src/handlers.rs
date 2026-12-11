@@ -18,7 +18,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,14 @@ pub async fn who(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Value>> 
         json!({"name":p.name,"role":if p.operator{"operator"}else{"agent"},"allow_input":p.allow_input,"allow_visual_input":p.allow_visual_input,"allow_eval":p.allow_eval}),
     ))
 }
-pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<View>>> {
+#[derive(Serialize)]
+pub struct ListItem {
+    #[serde(flatten)]
+    session: View,
+    last_accessed: Option<i64>,
+}
+
+pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<ListItem>>> {
     let p = st.access.auth(&h)?;
     let profiles: Vec<_> = st
         .sessions
@@ -44,7 +51,20 @@ pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<Vie
             .map(|s| async move { s.lock().await.view() }),
     )
     .await;
-    Ok(Json(views))
+    let ids = views.iter().map(|view| view.profile.id.clone()).collect();
+    let accessed = st.audit.last_accessed(ids).await.unwrap_or_else(|error| {
+        eprintln!("Could not read session access timestamps: {error}");
+        Default::default()
+    });
+    Ok(Json(
+        views
+            .into_iter()
+            .map(|session| ListItem {
+                last_accessed: accessed.get(&session.profile.id).copied(),
+                session,
+            })
+            .collect(),
+    ))
 }
 pub async fn create(
     State(st): State<Shared>,
@@ -205,6 +225,7 @@ pub async fn setup_check(
     session.record.check_verified = true;
     session.record.last_checked = Some(now());
     session.record.last_synced = session.record.last_checked;
+    session.record.last_refreshed = session.record.last_checked;
     session.record.last_check_result = Some("verified".into());
     session.record.error = false;
     if let Err(error) = st.save(&session).await {
@@ -377,6 +398,7 @@ pub async fn release(
         s.record.error = false;
         let ts = now();
         s.record.last_checked = Some(ts);
+        s.record.last_refreshed = Some(ts);
         if s.profile.ready_selector.is_empty() {
             s.record.last_check_result = Some("handoff_unverified".into());
         } else if s.record.check_verified {

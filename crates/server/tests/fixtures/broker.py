@@ -220,6 +220,10 @@ def run(tmp):
         request("/watch/orders/", status=404)
         request("/api/sessions/offline/acquire", {}, status=502)
         session("/takeover", {}, READER, status=403)
+        initial = {s["id"]: s for s in request("/api/sessions")}
+        assert initial["orders"]["last_accessed"] is None
+        assert initial["offline"]["last_accessed"] is None
+        assert initial["orders"]["last_refreshed"] is None
         assert request("/api/sessions/orders/programmatic", {"enabled": False}, method="PUT")["programmatic"] is False
         lease_receipt = session("/acquire", {}, READER)
         lease = lease_receipt["lease_id"]
@@ -341,7 +345,8 @@ def run(tmp):
         request("/watch/orders/ticket", {}, token=READER, status=423)
         eventually(lambda: {e["session_id"] for e in hook.events} == {"orders", "needs-login"})
         assert len(hook.events) == 2
-        assert request("/api/sessions/healthy")["last_synced"]
+        healthy = request("/api/sessions/healthy")
+        assert healthy["last_synced"] and healthy["last_refreshed"]
         assert request("/api/sessions/changed")["status"] == "error"
         assert request("/api/sessions/offline")["last_synced"] is None
         assert session("")["last_synced"]
@@ -367,6 +372,11 @@ def run(tmp):
         assert any(e["action"] == "lease_frame" and e["actor"] == "reporter" and e["outcome"] == "succeeded" for e in scoped)
         assert any(e["action"] == "acquire" and e["outcome"] == "succeeded" for e in scoped)
         assert any(e["action"] == "browser_action" and e["detail"] == "Fill field" and e["outcome"] == "denied" for e in scoped)
+        [listed] = request("/api/sessions", token=READER)
+        assert listed["id"] == "orders"
+        viewed_at = max(e["last_timestamp"] for e in scoped
+                        if e["action"] == "lease_frame" and e["outcome"] == "succeeded")
+        assert listed["last_accessed"] >= viewed_at
         serialized = json.dumps(request(audit + "?limit=200"))
         for secret in (ADMIN, READER, EDITOR, PROVISIONER, GATEWAY_KEY, PROFILE["url"], "test-lease", view_token):
             assert secret not in serialized
@@ -412,6 +422,7 @@ def run(tmp):
         request(setup_path + "/schedule", setup_check, ADMIN, human, status=423)
         released = request(handoff_path + "/release", {}, None, human, extra=trusted)
         assert released["sign_in_state"] == "unverified"
+        assert released["last_refreshed"] and released["last_synced"] is None
         assert released["check_state"] == "unconfigured"
         assert released["last_check_result"] == "handoff_unverified"
         setup_lease = request(setup_path + "/acquire", {}, PROVISIONER)["lease_id"]
@@ -424,6 +435,7 @@ def run(tmp):
         scheduled = request(setup_path + "/schedule", setup_check, PROVISIONER, setup_lease)
         assert scheduled["refresh_seconds"] == 900 and scheduled["check_url"] == setup_check["url"]
         assert scheduled["last_synced"] and scheduled["ready_selector"] == ".account-only"
+        assert scheduled["last_refreshed"] == scheduled["last_synced"]
         assert scheduled["check_verified"] is True
         assert scheduled["sign_in_state"] == "verified"
         assert scheduled["check_state"] == "paused_for_control"
@@ -459,6 +471,8 @@ def run(tmp):
         # Take private control of an already-verified profile and let the server restart mid-control.
         request(setup_path + "/takeover", {})
         assert request(setup_path)["status"] == "private"
+        [orders] = request("/api/sessions", token=READER)
+        previous_times = (orders["last_accessed"], orders["last_refreshed"])
     updated_grants = json.loads(grants.read_text())
     updated_grants[-1]["allow_provision"] = False
     grants.write_text(json.dumps(updated_grants))
@@ -466,6 +480,8 @@ def run(tmp):
         request("/api/provision", NEW_PROFILE, PROVISIONER, status=403)
         request(setup_path, token=PROVISIONER, status=404)
         assert request("/api/sessions", token=PROVISIONER) == []
+        [orders] = request("/api/sessions", token=READER)
+        assert previous_times == (orders["last_accessed"], orders["last_refreshed"])
         request("/api/audit?session_id=new-profile", token=PROVISIONER, status=404)
         assert all(e["session_id"] is None for e in request("/api/audit", token=PROVISIONER)["events"])
         assert eventually(
