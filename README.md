@@ -116,6 +116,16 @@ Keep `/api/` and `/health` separate from proxy forward-auth: CLI and agent beare
 
 With external auth configured, opening `/` loads the full operator dashboard directly without a token prompt, and opening `/sign-in/<id>` opens a single-session handoff view for the authenticated owner. Link previews can fetch a sign-in link without taking control. The person completes sign-in in the private browser and selects **Done signing in**.
 
+## Activity history
+
+Open **Activity** in the dashboard to review all visible sessions. Open **Activity** from a session to filter to that profile. Each event includes the time, actor, operation, outcome and a safe failure reason when available. Repeated status reads and preview requests within the same minute share a row with a request count and last-seen time.
+
+The audit database lives under `SESSIONS_DATA_DIR` and survives broker restarts. It records session creation, provisioning, reads and settings updates, as well as credential checks, lease operations, viewer access and browser action types. It starts recording when the new broker starts. The broker has no session deletion operation. Audit entries omit request payloads, URLs, page contents, tokens and lease IDs.
+
+Read the same history with `agent-browser-sessions logs orders --category access`, MCP `list_session_events`, or authenticated `GET /api/audit`. The API and MCP accept optional `session_id`, `category` (`session` or `access`), `limit` (1–200, default 50) and `before`. Results contain newest-first `events` and `next_before`. Pass a non-null `next_before` back as `before` with the same filters. Timestamps use Unix seconds.
+
+Operators can read every event. Agents can read events for the profiles they currently have access to and their own events without a session ID. On Executor, use `tools.sessions.list_session_events` with the existing Sessions account.
+
 ## MCP clients
 
 Configure the client to launch `agent-browser-sessions mcp` over stdio. Supply `BROWSER_SESSIONS_URL` and a scoped `BROWSER_SESSIONS_TOKEN` in the launcher environment. Acquiring an agent lease returns `lease_id` plus an ephemeral, read-only `view_token` and `frame_url` (`GET /api/sessions/ID/frame` with `Authorization: Bearer <view_token>`) for downloading raw PNG frames without exposing standing credentials or pulling base64 into model context. The `view_token` is valid only for that session while the lease is active and stops working on release, expiry, operator takeover, or sign-in challenge. Desktop input via `visual_browser_action` requires both `allow_input` and `allow_visual_input` and a single open page tab.

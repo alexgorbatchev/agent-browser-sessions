@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, Semaphore};
 pub type Shared = Arc<Store>;
 pub struct Store {
     pub access: Access,
+    pub audit: crate::audit::Audit,
     pub dir: PathBuf,
     pub proxy: SocketAddr,
     pub sign_in_base: Option<url::Url>,
@@ -83,6 +84,8 @@ impl Store {
         }
         Ok(Arc::new(Self {
             access,
+            audit: crate::audit::Audit::open(&dir.join("audit.sqlite"))
+                .context("could not open session audit history")?,
             dir,
             proxy,
             sign_in_base,

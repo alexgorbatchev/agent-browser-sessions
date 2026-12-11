@@ -17,6 +17,9 @@ let revision = 0;
 let updating = false;
 let watchPending = false;
 let listError = "";
+let activitySession = null;
+let activityBefore = null;
+let activityRequest = 0;
 let startSignIn = !!signInId;
 let listTimer, renewalTimer, watchRenewalTimer;
 const cardViews = new Map();
@@ -242,6 +245,7 @@ function signedOut({forget = true} = {}) {
   $("sign-out").hidden = $("overview").hidden = $("detail").hidden = true;
   $("credential").value = "";
   if (!gatewayAuth) $("credential").focus();
+  closeActivity();
   if ($("create-dialog").open) $("create-dialog").close();
 }
 
@@ -405,6 +409,7 @@ function setControlButton(text, done = false) {
 }
 
 function detail(session) {
+  $("session-activity").hidden = !session || !!signInId;
   const id = selected();
   const title = session?.label ?? id;
   $("name").textContent = title;
@@ -649,6 +654,7 @@ async function update() {
 
 function route() {
   revision++;
+  closeActivity();
   for (const container of [...frames.keys()]) clearFrame(container);
   for (const view of cardViews.values()) view.sampled = false;
   stopWatch();
@@ -825,6 +831,110 @@ $("control").onclick = async () => {
   }
   finally { $("control").disabled = false; }
 };
+
+function closeActivity() {
+  activityRequest++;
+  $("activity-events").replaceChildren();
+  if ($("activity-dialog").open) $("activity-dialog").close();
+}
+
+function openActivity(session = null) {
+  activitySession = session;
+  $("activity-scope").textContent = session ? session.label + " · " + session.id : "All sessions";
+  $("activity-category").value = "";
+  $("activity-dialog").showModal();
+  void loadActivity();
+}
+
+function activityRow(event) {
+  const item = document.createElement("li");
+  const time = document.createElement("time");
+  time.dateTime = new Date(event.timestamp * 1000).toISOString();
+  time.textContent = dateText(event.timestamp);
+  const body = document.createElement("div");
+  const title = document.createElement("strong");
+  title.textContent = [event.summary, event.detail].filter(Boolean).join(" · ");
+  const context = document.createElement("p");
+  const sources = {gateway: "Dashboard sign-in", bearer: "API credential", viewer: "Viewer credential"};
+  context.textContent = [
+    event.actor || "Unidentified",
+    event.actor_role === event.actor ? null : event.actor_role,
+    event.session_id,
+    sources[event.source],
+  ].filter(Boolean).join(" · ");
+  body.append(title, context);
+  if (event.reason || event.count > 1) {
+    const details = document.createElement("p");
+    details.textContent = [
+      event.reason === "X-Session-Lease required" ? "A control lease is required." : event.reason,
+      event.count > 1 ? event.count + " requests · Last at " + new Date(event.last_timestamp * 1000).toLocaleTimeString() : "",
+    ].filter(Boolean).join(" · ");
+    body.append(details);
+  }
+  const outcome = document.createElement("span");
+  outcome.className = "activity-outcome";
+  outcome.dataset.outcome = event.outcome;
+  outcome.textContent = ({succeeded: "Succeeded", denied: "Denied", failed: "Failed"})[event.outcome];
+  if (event.status === 204) outcome.textContent = "No frame";
+  item.append(time, body, outcome);
+  return item;
+}
+
+async function loadActivity(older = false) {
+  const stamp = ++activityRequest;
+  const events = $("activity-events");
+  const olderButton = $("older-activity");
+  if (!older) {
+    activityBefore = null;
+    events.replaceChildren();
+    $("activity-feed").scrollTop = 0;
+  }
+  olderButton.disabled = true;
+  olderButton.hidden = !activityBefore;
+  message("activity-status", "Loading activity…");
+  const filters = new URLSearchParams();
+  if (activitySession) filters.set("session_id", activitySession.id);
+  if ($("activity-category").value) filters.set("category", $("activity-category").value);
+  if (older && activityBefore) filters.set("before", activityBefore);
+  try {
+    const result = await request("/api/audit?" + filters);
+    if (stamp !== activityRequest || !$("activity-dialog").open) return;
+    events.append(...result.events.map(activityRow));
+    activityBefore = result.next_before;
+    message("activity-status", events.childElementCount ? "" : "No activity recorded.");
+  } catch (error) {
+    if (stamp !== activityRequest || !$("activity-dialog").open) return;
+    if (error.status === 401) report(error);
+    else message("activity-status", error.message);
+  } finally {
+    if (stamp === activityRequest) {
+      olderButton.disabled = false;
+      olderButton.hidden = !activityBefore;
+    }
+  }
+}
+
+$("open-activity").onclick = () => openActivity();
+$("session-activity").onclick = () => {
+  const session = sessions.find(s => s.id === selected());
+  if (session) openActivity(session);
+};
+$("activity-dialog").addEventListener("close", () => {
+  if (!$("activity-dialog").open) closeActivity();
+});
+const activityFeed = $("activity-feed");
+const updateActivityScroll = () => {
+  const overflow = activityFeed.scrollHeight - activityFeed.clientHeight;
+  const cue = $("activity-scroll");
+  cue.hidden = overflow <= 1;
+  cue.style.visibility = activityFeed.scrollTop < overflow - 1 ? "" : "hidden";
+};
+const activityResize = new ResizeObserver(updateActivityScroll);
+activityResize.observe(activityFeed);
+activityResize.observe($("activity-events"));
+activityFeed.onscroll = updateActivityScroll;
+$("activity-category").onchange = $("refresh-activity").onclick = () => void loadActivity();
+$("older-activity").onclick = () => void loadActivity(true);
 
 $("new-session").onclick = () => {
   message("create-error");

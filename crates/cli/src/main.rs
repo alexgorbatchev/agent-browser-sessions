@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use comfy_table::{ContentArrangement, Table, presets::UTF8_HORIZONTAL_ONLY};
+use rmcp::schemars::{self, JsonSchema};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -28,6 +29,20 @@ struct Cli {
 enum Operation {
     /// List accessible browser profiles and their current status.
     List,
+    /// Read recent session and access activity visible to this credential.
+    Logs {
+        /// Limit the activity to one session ID.
+        id: Option<String>,
+        /// Filter to session or access events.
+        #[arg(long, value_enum)]
+        category: Option<AuditCategory>,
+        /// Fetch an older page using next_before from the previous response.
+        #[arg(long)]
+        before: Option<i64>,
+        /// Number of events to return (1–200).
+        #[arg(long)]
+        limit: Option<u16>,
+    },
     /// Inspect a single session.
     Inspect { id: String },
     /// Register a browser profile (operator).
@@ -138,6 +153,13 @@ enum Operation {
     },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum, serde::Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AuditCategory {
+    Session,
+    Access,
+}
+
 fn base_url() -> Result<Url> {
     let url = Url::parse(
         &env::var("BROWSER_SESSIONS_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()),
@@ -208,7 +230,42 @@ impl Service {
     }
 
     fn send(&self, path: &[&str], body: Option<Value>, lease: Option<&str>) -> Result<Value> {
-        let url = endpoint(&self.base, path)?;
+        self.send_url(endpoint(&self.base, path)?, body, lease)
+    }
+
+    fn audit(
+        &self,
+        id: Option<String>,
+        category: Option<AuditCategory>,
+        before: Option<i64>,
+        limit: Option<u16>,
+    ) -> Result<Value> {
+        let mut url = endpoint(&self.base, &["api", "audit"])?;
+        {
+            let mut query = url.query_pairs_mut();
+            if let Some(id) = id {
+                query.append_pair("session_id", &id);
+            }
+            if let Some(category) = category {
+                query.append_pair(
+                    "category",
+                    match category {
+                        AuditCategory::Session => "session",
+                        AuditCategory::Access => "access",
+                    },
+                );
+            }
+            if let Some(before) = before {
+                query.append_pair("before", &before.to_string());
+            }
+            if let Some(limit) = limit {
+                query.append_pair("limit", &limit.to_string());
+            }
+        }
+        self.send_url(url, None, None)
+    }
+
+    fn send_url(&self, url: Url, body: Option<Value>, lease: Option<&str>) -> Result<Value> {
         let auth = format!("Bearer {}", self.token);
         let mut response = if let Some(payload) = body {
             let mut req = self.http.post(url.as_str()).header("Authorization", auth);
@@ -248,6 +305,12 @@ impl Service {
 impl Operation {
     fn execute(self, service: &Service) -> Result<Value> {
         match self {
+            Self::Logs {
+                id,
+                category,
+                before,
+                limit,
+            } => service.audit(id, category, before, limit),
             Self::List => service.request(&["api", "sessions"], None, false),
             Self::Inspect { id } => service.request(&["api", "sessions", &id], None, false),
             Self::Provision { id, label, url } => service.request(

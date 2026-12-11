@@ -1,4 +1,5 @@
 mod access;
+mod audit;
 mod browser;
 mod desktop;
 mod devtools;
@@ -32,6 +33,7 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
     let mut router = Router::new()
         .route("/health", get(|| async { "OK" }))
         .route("/api/whoami", get(who))
+        .route("/api/audit", get(audit::list))
         .route("/api/sessions", get(list).post(create))
         .route("/api/provision", post(provision))
         .route("/api/sessions/{id}", get(get_profile))
@@ -60,6 +62,7 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
                 .route("/index.html", index())
                 .route("/sign-in/{id}", index())
                 .route("/sign-in/api/whoami", get(who))
+                .route("/sign-in/api/audit", get(audit::list))
                 .route("/sign-in/api/sessions", get(list).post(create))
                 .route("/sign-in/api/sessions/{id}", get(get_profile))
                 .route("/sign-in/api/sessions/{id}/thumbnail", get(thumbnail))
@@ -85,6 +88,7 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         .route("/desktop/{id}/{*asset}", get(desktop::viewer))
         .route("/watch/{id}/", get(desktop::watch_viewer))
         .route("/watch/{id}/{*asset}", get(desktop::watch_viewer))
+        .route_layer(middleware::from_fn_with_state(st.clone(), audit::record))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

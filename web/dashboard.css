@@ -211,3 +211,41 @@ dialog .actions { justify-content: end; }
   .toolbar .ico { width: .78rem; height: .78rem; }
   .pill { font-size: .68rem; padding: .15rem .4rem; }
 }
+
+#activity-dialog { width: min(53rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); }
+#activity-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.activity-heading, .activity-filters { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.activity-heading { justify-content: space-between; margin-bottom: 1.1rem; }
+.activity-filters label { color: var(--muted); font-size: .88rem; }
+.activity-filters select {
+  font: inherit; color: var(--text); background: var(--inset); border: 1px solid var(--border);
+  border-radius: .42rem; padding: .55rem .65rem;
+}
+.activity-feed {
+  min-height: 0; margin-top: .95rem; overflow-y: auto; scrollbar-width: thin;
+  scrollbar-color: var(--muted) var(--inset); scrollbar-gutter: stable;
+  padding-right: .45rem;
+}
+.activity-events { list-style: none; margin: 0; padding: 0; }
+.activity-events li {
+  display: grid; grid-template-columns: 11.5rem minmax(0, 1fr) auto;
+  align-items: start; gap: .8rem; padding: .8rem 0; border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.activity-events time, .activity-events p { color: var(--muted); font-size: .83rem; }
+.activity-events p { margin-top: .24rem; }
+.activity-outcome {
+  border: 1px solid var(--border); border-radius: .35rem; padding: .18rem .4rem;
+  font-size: .75rem; line-height: 1.3; color: var(--accent);
+}
+.activity-outcome[data-outcome="denied"] { color: var(--attention); }
+.activity-outcome[data-outcome="failed"] { color: var(--danger); }
+#older-activity { margin-top: .55rem; }
+#activity-scroll { min-height: 1.4rem; padding-top: .35rem; font-size: .78rem; }
+@media (max-width: 36rem) {
+  #activity-dialog { padding: 1rem; }
+  .activity-filters { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .42rem; }
+  .activity-filters button, .activity-filters select { padding-inline: .5rem; }
+  .activity-events li { grid-template-columns: minmax(0, 1fr) auto; gap: .35rem .65rem; }
+  .activity-events li > div { grid-column: 1 / -1; grid-row: 2; }
+}

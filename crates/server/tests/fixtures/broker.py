@@ -346,6 +346,36 @@ def run(tmp):
         assert request("/api/sessions/offline")["last_synced"] is None
         assert session("")["last_synced"]
     with running(env):
+        audit = "/api/audit"
+        request(audit, token=None, status=401)
+        request(audit + "?category=invalid", status=400)
+        request(audit + "?limit=201", status=400)
+        request(audit + "?before=0", status=400)
+        request(audit + "?session_id=bad%20id", status=400)
+        request(audit + "?session_id=new-profile", token=READER, status=404)
+        page = request(audit + "?session_id=orders&category=session&limit=2", token=READER)
+        assert len(page["events"]) == 2 and page["next_before"] == page["events"][-1]["id"]
+        older = request(audit + "?session_id=orders&category=session&before=" + str(page["next_before"]), token=READER)
+        assert all(e["id"] < page["next_before"] for e in older["events"])
+        events = page["events"] + older["events"]
+        assert any(e["action"] == "create" and e["status"] == 201 and e["actor"] == "operator" for e in events)
+        assert any(e["action"] == "set_programmatic" and e["detail"] == "Disabled programmatic access" for e in events)
+        assert all(e["session_id"] == "orders" and e["category"] == "session" for e in events)
+        scoped = request(audit + "?limit=200", token=READER)["events"]
+        assert {e["session_id"] for e in scoped} == {None, "orders"}
+        assert all(e["actor"] == "reporter" for e in scoped if e["session_id"] is None)
+        assert any(e["action"] == "lease_frame" and e["actor"] == "reporter" and e["outcome"] == "succeeded" for e in scoped)
+        assert any(e["action"] == "acquire" and e["outcome"] == "succeeded" for e in scoped)
+        assert any(e["action"] == "browser_action" and e["detail"] == "Fill field" and e["outcome"] == "denied" for e in scoped)
+        serialized = json.dumps(request(audit + "?limit=200"))
+        for secret in (ADMIN, READER, EDITOR, PROVISIONER, GATEWAY_KEY, PROFILE["url"], "test-lease", view_token):
+            assert secret not in serialized
+        assert any(e["actor"] is None and e["outcome"] == "denied" for e in json.loads(serialized)["events"])
+        before_poll = sum(e["count"] for e in scoped if e["action"] == "read")
+        session("", token=READER)
+        request("/api/sessions/%6Frders", token=READER)
+        access = request(audit + "?session_id=orders&category=session&limit=200", token=READER)["events"]
+        assert sum(e["count"] for e in access if e["action"] == "read") == before_poll + 2
         assert request("/api/sessions/healthy")["browser_running"] is False
         persisted_headers = {}
         persisted_thumb = request("/api/sessions/healthy/thumbnail", capture_headers=persisted_headers)
@@ -361,6 +391,10 @@ def run(tmp):
             assert b"Browser sessions" in request(page_path, token=None, extra=trusted)
         request("/api/sessions", token=None, extra=trusted, status=401)
         assert request("/sign-in/api/whoami", token=None, extra=trusted)["role"] == "operator"
+        request("/sign-in/api/audit", token=ADMIN, status=401)
+        gateway_audit = request("/sign-in/api/audit?category=access", token=None, extra=trusted)
+        assert any(e["actor"] == "operator" and e["source"] == "gateway" and e["action"] == "authenticate"
+                   for e in gateway_audit["events"])
         gateway_list = request("/sign-in/api/sessions", token=None, extra=trusted)
         assert any(item["id"] == "new-profile" for item in gateway_list)
         request("/sign-in/api/sessions", {"id": "gw-csrf", "label": "CSRF", "url": "https://example.org/"}, token=None, extra={**trusted, "Origin": "https://other.example"}, status=403)
@@ -432,6 +466,8 @@ def run(tmp):
         request("/api/provision", NEW_PROFILE, PROVISIONER, status=403)
         request(setup_path, token=PROVISIONER, status=404)
         assert request("/api/sessions", token=PROVISIONER) == []
+        request("/api/audit?session_id=new-profile", token=PROVISIONER, status=404)
+        assert all(e["session_id"] is None for e in request("/api/audit", token=PROVISIONER)["events"])
         assert eventually(
             lambda: request(setup_path)["status"] == "idle"
             and request(setup_path)["sign_in_state"] == "verified"

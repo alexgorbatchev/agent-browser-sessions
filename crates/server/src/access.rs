@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::HashSet};
 use subtle::ConstantTimeEq;
 
+pub const OPERATOR: &str = "operator";
+
 #[derive(Debug)]
 pub struct Error(pub StatusCode, pub Cow<'static, str>);
 impl Error {
@@ -23,7 +25,15 @@ impl From<anyhow::Error> for Error {
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error":self.1}))).into_response()
+        let reason = match &self.1 {
+            Cow::Borrowed(reason) => Some(crate::audit::FailureReason(reason)),
+            Cow::Owned(_) => None,
+        };
+        let mut response = (self.0, Json(json!({"error":self.1}))).into_response();
+        if let Some(reason) = reason {
+            response.extensions_mut().insert(reason);
+        }
+        response
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;
@@ -90,7 +100,7 @@ impl Access {
         let mut names = HashSet::new();
         for (g, operator) in std::iter::once((
             Grant {
-                name: "operator".into(),
+                name: OPERATOR.into(),
                 token,
                 allow_input: true,
                 allow_visual_input: true,

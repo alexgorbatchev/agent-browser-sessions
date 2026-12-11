@@ -1,5 +1,6 @@
 use crate::{
-    access::{Error, Result, bad, bad_detail, busy, fail, private},
+    access::{Error, OPERATOR, Result, bad, bad_detail, busy, fail, private},
+    audit::EventContext,
     browser::{
         Browser, CHECK_READY_WAIT, DEFAULT_ACTION_WAIT_MS, DEFAULT_EVAL_TIMEOUT_MS,
         DEFAULT_WAIT_MS, ElementError, EvalError, GUEST_CHECK_WAIT, MAX_ACTION_WAIT_MS,
@@ -11,7 +12,7 @@ use crate::{
     store::{Shared, lease_header},
 };
 use axum::{
-    Json,
+    Extension, Json,
     body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
@@ -48,19 +49,23 @@ pub async fn list(State(st): State<Shared>, h: HeaderMap) -> Result<Json<Vec<Vie
 pub async fn create(
     State(st): State<Shared>,
     h: HeaderMap,
+    Extension(event): Extension<EventContext>,
     Json(p): Json<Profile>,
 ) -> Result<(StatusCode, Json<View>)> {
     st.access.auth(&h)?.require_operator()?;
+    event.session(&p.id);
     let (_, profile) = st.create(p, None).await?;
     Ok((StatusCode::CREATED, Json(profile)))
 }
 pub async fn provision(
     State(st): State<Shared>,
     h: HeaderMap,
+    Extension(event): Extension<EventContext>,
     Json(profile): Json<Profile>,
 ) -> Result<(StatusCode, Json<Value>)> {
     let p = st.access.auth(&h)?;
     p.require_provision()?;
+    event.session(&profile.id);
     if profile.refresh_seconds != 0
         || !profile.ready_selector.is_empty()
         || profile.check_url.is_some()
@@ -71,6 +76,7 @@ pub async fn provision(
     let status = if created {
         StatusCode::CREATED
     } else {
+        event.detail("Resumed existing session");
         StatusCode::OK
     };
     Ok((status, Json(with_sign_in_url(&st, &profile)?)))
@@ -249,9 +255,13 @@ pub async fn acquire(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
     body: Option<Json<AcquireOptions>>,
 ) -> Result<Json<Receipt>> {
     let force = body.is_some_and(|Json(opts)| opts.force);
+    if force {
+        event.detail("Same-grant reclaim requested");
+    }
     claim(&st, &h, &id, false, force).await
 }
 pub async fn takeover(
@@ -488,8 +498,23 @@ pub async fn action(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
     Json(cmd): Json<Action>,
 ) -> Result<Json<Value>> {
+    event.detail(match &cmd {
+        Action::Navigate { .. } => "Navigate",
+        Action::Click { .. } => "Click element",
+        Action::Fill { .. } => "Fill field",
+        Action::Wait { .. } => "Wait for page condition",
+        Action::Eval { .. } => "Evaluate JavaScript",
+        Action::Read => "Read page",
+        Action::CheckCandidates => "Find sign-in markers",
+        Action::Challenge => "Request private sign-in",
+        Action::Pointer { .. } => "Send pointer input",
+        Action::Text { .. } => "Type text",
+        Action::Key { .. } => "Press key",
+        Action::Scroll { .. } => "Scroll page",
+    });
     let p = st.access.auth(&h)?;
     let mut s = st.get(&h, &id).await?;
     let human = s.lease(&p.name, lease_header(&h)?)?.human;
@@ -689,8 +714,17 @@ pub async fn visual_action(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
     Json(action): Json<crate::visual::VisualAction>,
 ) -> Result<Json<Value>> {
+    use crate::visual::VisualAction;
+    event.detail(match &action {
+        VisualAction::Screenshot => "Capture screenshot",
+        VisualAction::Click { .. } => "Click coordinates",
+        VisualAction::Scroll { .. } => "Scroll desktop",
+        VisualAction::Key { .. } => "Press key",
+        VisualAction::Type { .. } => "Type text",
+    });
     use base64::{Engine, engine::general_purpose::STANDARD};
 
     let principal = st.access.auth(&h)?;
@@ -746,6 +780,7 @@ pub async fn set_programmatic(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
     Json(setting): Json<ProgrammaticSetting>,
 ) -> Result<Json<View>> {
     st.access.auth(&h)?.require_operator()?;
@@ -755,6 +790,11 @@ pub async fn set_programmatic(
         return Err(busy());
     }
     let previous = session.profile.programmatic;
+    event.detail(match (previous, setting.enabled) {
+        (false, true) => "Enabled programmatic access",
+        (true, false) => "Disabled programmatic access",
+        _ => "Setting already matched",
+    });
     if previous != setting.enabled {
         session.profile.programmatic = setting.enabled;
         if let Err(error) = st.save(&session).await {
@@ -775,8 +815,19 @@ pub async fn programmatic_action(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
     Json(action): Json<crate::programmatic::Action>,
 ) -> Result<Json<Value>> {
+    use crate::programmatic::Action;
+    event.detail(match &action {
+        Action::Snapshot { .. } => "Inspect page elements",
+        Action::Click { .. } => "Click element",
+        Action::Fill { .. } => "Fill field",
+        Action::Hover { .. } => "Hover over element",
+        Action::ScrollIntoView { .. } => "Scroll element into view",
+        Action::Scroll { .. } => "Scroll page",
+        Action::Press { .. } => "Press key",
+    });
     let principal = st.access.auth(&h)?;
     let mut session = st.get(&h, &id).await?;
     let lease_id = lease_header(&h)?;
@@ -840,6 +891,7 @@ pub async fn frame_view(
     State(st): State<Shared>,
     h: HeaderMap,
     Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
 ) -> Result<Response> {
     let denied = || Error::new(StatusCode::UNAUTHORIZED, "valid lease view token required");
     let token = h
@@ -856,14 +908,12 @@ pub async fn frame_view(
         .ok_or_else(denied)?;
     let mut s = handle.lock_owned().await;
     s.expire();
-    if s.record.needs_sign_in
-        || !s
-            .lease
-            .as_ref()
-            .is_some_and(|lease| lease.matches_view_token(token))
-    {
-        return Err(denied());
-    }
+    let lease = s
+        .lease
+        .as_ref()
+        .filter(|lease| !s.record.needs_sign_in && lease.matches_view_token(token))
+        .ok_or_else(denied)?;
+    event.actor(&lease.user, lease.user == OPERATOR);
     let b = s.browser.as_ref().ok_or_else(fail)?;
     let page = b.page(&s.profile.ready_selector).await?;
     ensure_page(&st, &mut s, &page).await?;
@@ -896,7 +946,7 @@ pub async fn watch_desktop(
         let page = b.page(&s.profile.ready_selector).await?;
         ensure_page(&st, &mut s, &page).await?;
     }
-    let ticket = s.issue_watch_ticket(p.operator, desktop::watch_credential(&h));
+    let ticket = s.issue_watch_ticket(&p.name, p.operator, desktop::watch_credential(&h));
     Ok((
         [(header::SET_COOKIE, desktop::watch_cookie(&id, &ticket)?)],
         Json(json!({"url": format!("/watch/{id}/"), "expires_at": now() + WATCH_TTL.as_secs()})),

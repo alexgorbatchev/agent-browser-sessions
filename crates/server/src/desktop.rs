@@ -352,6 +352,9 @@ pub async fn viewer(State(st): State<Shared>, request: Request) -> Result<Respon
             .as_mut()
             .filter(|lease| lease.human && bool::from(lease.id.as_bytes().ct_eq(key.as_bytes())))
             .ok_or_else(denied)?;
+        if let Some(event) = request.extensions().get::<crate::audit::EventContext>() {
+            event.actor(&lease.user, true);
+        }
         let browser = session.browser.as_ref().ok_or_else(fail)?;
         if lease.desktop.is_none() {
             lease.desktop = Some(Desktop::start(&browser.display, id)?);
@@ -395,7 +398,10 @@ pub async fn watch_viewer(State(st): State<Shared>, request: Request) -> Result<
         if session.lease.as_ref().is_some_and(|l| l.human) {
             return Err(denied());
         }
-        let (operator, validity) = session.authorize_watch_ticket(key).ok_or_else(denied)?;
+        let (operator, user, validity) = session.authorize_watch_ticket(key).ok_or_else(denied)?;
+        if let Some(event) = request.extensions().get::<crate::audit::EventContext>() {
+            event.actor(user, operator);
+        }
         if session.record.needs_sign_in && !operator {
             return Err(denied());
         }

@@ -42,6 +42,7 @@ async function fixture(t, {role = "operator", initial = [], signIn = "", gateway
   const state = {
     commands: [], thumbnails: [], watchStarts: [], desktopLoads: 0, watchLoads: 0,
     badList: false, blockedRelease: false, revoked: false, lease: null, watchTicket: null,
+    auditRequests: [], auditError: 0, auditPage: {events: [], next_before: null},
     renewals: 0, takeovers: 0, badAuth: false, releaseResult: null,
   };
   const frame = await page.screenshot();
@@ -74,6 +75,15 @@ async function fixture(t, {role = "operator", initial = [], signIn = "", gateway
     if (path === "/api/whoami") {
       if (state.badAuth) return route.fulfill({status: 503, json: {error: "Try again later"}});
       return route.fulfill({json: {role, name: "Test delegate"}});
+    }
+    if (path === "/api/audit") {
+      const filters = Object.fromEntries(new URL(request.url()).searchParams);
+      state.auditRequests.push(filters);
+      if (state.auditError) return route.fulfill({status: state.auditError, json: {error: "Audit unavailable"}});
+      const page = filters.before
+        ? {events: [state.auditPage.events[0]], next_before: null}
+        : state.auditPage;
+      return route.fulfill({json: page});
     }
     if (path === "/api/sessions") {
       if (request.method() === "POST") {
@@ -525,4 +535,46 @@ test("gateway-authenticated dashboard opens without a token prompt, supports wat
   await page.reload();
   await page.getByText("Reload this page to reconnect through your identity provider.").waitFor();
   assert.equal(await page.getByLabel("Browser sessions access token").isVisible(), false);
+});
+
+
+test("reads global and per-session activity with filtering, paging and recovery", async t => {
+  const {page, state} = await fixture(t, {initial: [{id: "orders", label: "Orders", url: "https://example.org", status: "idle"}]});
+  await page.getByLabel("Browser sessions access token").fill("fixture-token");
+  await page.getByRole("button", {name: "Connect", exact: true}).click();
+  await page.getByRole("link", {name: /Orders/}).waitFor();
+  await page.getByRole("button", {name: "Activity"}).click();
+  const dialog = page.getByRole("dialog", {name: "Activity"});
+  await dialog.getByText("No activity recorded.").waitFor();
+  state.auditPage = {
+    events: [
+      {timestamp: 1780000000, last_timestamp: 1780000020, count: 4, actor: "operator", actor_role: "operator",
+        session_id: "orders", source: "gateway", summary: "Read session status", outcome: "succeeded", status: 200},
+      {timestamp: 1780000010, count: 1, actor: "reporter", actor_role: "agent", session_id: "orders",
+        source: "bearer", summary: "Browser action", detail: "Fill field", outcome: "denied", status: 403,
+        reason: "This grant permits observation only."},
+      {timestamp: 1780000010, count: 1, source: "viewer", summary: "Request browser frame", outcome: "succeeded", status: 204},
+    ],
+    next_before: 5,
+  };
+  await dialog.getByLabel("Show").selectOption("access");
+  await dialog.getByText("Browser action · Fill field").waitFor();
+  await dialog.getByText("This grant permits observation only.").waitFor();
+  await dialog.getByText(/4 requests/).waitFor();
+  await dialog.getByText("No frame").waitFor();
+  await dialog.getByText("Unidentified · Viewer credential").waitFor();
+  assert.deepEqual(state.auditRequests.at(-1), {category: "access"});
+  await dialog.getByRole("button", {name: "Load older activity"}).click();
+  await dialog.getByText("Read session status").nth(1).waitFor();
+  assert.deepEqual(state.auditRequests.at(-1), {category: "access", before: "5"});
+  await dialog.getByRole("button", {name: "Close"}).click();
+  await page.getByRole("link", {name: /Orders/}).click();
+  state.auditError = 503;
+  await page.locator("#session-activity").click();
+  await dialog.getByText("Audit unavailable").waitFor();
+  assert.deepEqual(state.auditRequests.at(-1), {session_id: "orders"});
+  state.auditError = 401;
+  await dialog.getByRole("button", {name: "Refresh"}).click();
+  await page.getByRole("button", {name: "Connect", exact: true}).waitFor();
+  assert.equal(await dialog.count(), 0);
 });

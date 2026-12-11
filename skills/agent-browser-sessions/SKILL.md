@@ -4,7 +4,7 @@ description: Use when operating Agent Browser Sessions to manage persistent brow
 author: alexgorbatchev
 metadata:
   created_on: "2026-12-07 14:07"
-  last_modified: "2026-12-09 17:05"
+  last_modified: "2026-12-11 11:08"
   status: current
 ---
 
@@ -26,3 +26,7 @@ Deploy the HTTP bridge with `mcp --listen IP:PORT` and repeat `--host DNS` for e
 With operator authorization, register a profile with `create ID --label NAME --url URL`. The ID accepts 1–64 lowercase ASCII letters, digits and hyphens. Set `--refresh-seconds SECONDS` (at least 30) and `--ready-selector CSS_SELECTOR` together to enable scheduled login checks. Choose a read-only account page and a selector that identifies a signed-in user. Omitting the interval disables scheduled checks. Each agent run acquires a fresh control lease for the existing profile.
 
 `help [COMMAND]`, `-h`, and `--help` show syntax. `-V` or `--version` shows the binary version. `skill` prints installation instructions. A command failure exits nonzero. A conflict indicates unavailable or stale control; an authentication error requires checking the service credential. Inspect the session before retrying a failed operation whose effects are uncertain.
+
+## Activity history
+
+Use `agent-browser-sessions logs [ID] [--category session|access] [--limit N] [--before CURSOR]` or the MCP tool `list_session_events`. Pass the previous response's `next_before` as `before` to read older events. Executor exposes the tool as `tools.sessions.list_session_events`. Agents see history for profiles in their current grant and their own activity without a session ID.

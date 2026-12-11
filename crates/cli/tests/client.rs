@@ -305,6 +305,13 @@ fn http_mcp_authenticates_each_request_and_rejects_foreign_hosts_and_origins() {
     let (base, worker) = mock_service([
         ("/api/whoami", None, false, 200, json!({"role":"agent"})),
         ("/api/sessions", None, false, 200, json!([{"id":"orders"}])),
+        (
+            "/api/audit?session_id=orders&category=access&before=20&limit=1",
+            None,
+            false,
+            200,
+            json!({"events":[{"id":19,"action":"release"}],"next_before":19}),
+        ),
     ]);
     struct Child(std::process::Child);
     impl Drop for Child {
@@ -399,6 +406,19 @@ fn http_mcp_authenticates_each_request_and_rejects_foreign_hosts_and_origins() {
         response["result"]["structuredContent"]["sessions"],
         json!([{"id":"orders"}])
     );
+    let mut audit = authenticated()
+        .header("MCP-Protocol-Version", "2025-06-18")
+        .send_json(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"list_session_events","arguments":{"session_id":"orders","category":"access","before":20,"limit":1}
+        }}))
+        .unwrap();
+    assert_eq!(audit.status(), 200);
+    let audit: Value = audit.body_mut().read_json().unwrap();
+    assert_eq!(
+        audit["result"]["structuredContent"]["events"][0]["action"],
+        "release"
+    );
+    assert_eq!(audit["result"]["structuredContent"]["next_before"], 19);
     #[cfg(unix)]
     {
         assert!(
@@ -610,6 +630,13 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             200,
             json!({"id":"orders","status":"needs_sign_in","sign_in_url":sign_in_url}),
         ),
+        (
+            "/api/audit?category=session",
+            None,
+            false,
+            200,
+            json!({"events":[{"id":1,"summary":"Create session"}],"next_before":null}),
+        ),
     ]);
     let mut child = scoped_cli(&base)
         .arg("mcp")
@@ -750,6 +777,14 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
     assert_eq!(acquired["structuredContent"]["lease_id"], "test-lease");
     let handoff = call(15, "request_sign_in", lease);
     assert_eq!(handoff["structuredContent"]["sign_in_url"], sign_in_url);
+    assert!(tools["tools"].as_array().unwrap().iter().any(|tool| {
+        tool["name"] == "list_session_events" && tool["annotations"]["readOnlyHint"] == true
+    }));
+    let audit = call(22, "list_session_events", json!({"category":"session"}));
+    assert_eq!(
+        audit["structuredContent"]["events"][0]["summary"],
+        "Create session"
+    );
     drop(input);
     assert!(child.wait().unwrap().success());
     worker.join().unwrap();

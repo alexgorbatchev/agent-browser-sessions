@@ -183,6 +183,7 @@ impl Lease {
 }
 struct WatchTicket {
     id: String,
+    user: String,
     operator: bool,
     until: watch::Sender<Instant>,
 }
@@ -255,12 +256,18 @@ impl Session {
             self.invalidate_thumb();
         }
     }
-    pub fn issue_watch_ticket(&mut self, operator: bool, existing: Option<&str>) -> String {
+    pub fn issue_watch_ticket(
+        &mut self,
+        user: &str,
+        operator: bool,
+        existing: Option<&str>,
+    ) -> String {
         self.prune_watch_tickets();
         let until = Instant::now() + WATCH_TTL;
         if let Some(current) = existing
             && let Some(ticket) = self.watch_tickets.iter().find(|ticket| {
                 ticket.operator == operator
+                    && ticket.user == user
                     && bool::from(ticket.id.as_bytes().ct_eq(current.as_bytes()))
             })
         {
@@ -273,17 +280,21 @@ impl Session {
         let id = Uuid::new_v4().to_string();
         self.watch_tickets.push(WatchTicket {
             id: id.clone(),
+            user: user.to_owned(),
             operator,
             until: watch::channel(until).0,
         });
         id
     }
-    pub fn authorize_watch_ticket(&self, key: &str) -> Option<(bool, watch::Receiver<Instant>)> {
+    pub fn authorize_watch_ticket(
+        &self,
+        key: &str,
+    ) -> Option<(bool, &str, watch::Receiver<Instant>)> {
         let ticket = self
             .watch_tickets
             .iter()
             .find(|ticket| bool::from(ticket.id.as_bytes().ct_eq(key.as_bytes())))?;
-        Some((ticket.operator, ticket.until.subscribe()))
+        Some((ticket.operator, &ticket.user, ticket.until.subscribe()))
     }
     pub fn has_watchers(&self) -> bool {
         !self.watch_tickets.is_empty()
@@ -538,23 +549,27 @@ mod tests {
         s.lease = Some(Lease::new("agent", false));
         assert_eq!(s.view().control_mode, "agent");
 
-        let op_ticket = s.issue_watch_ticket(true, None);
-        assert_eq!(s.issue_watch_ticket(true, Some(&op_ticket)), op_ticket);
-        let agent_ticket = s.issue_watch_ticket(false, None);
-        let (operator, agent_validity) = s.authorize_watch_ticket(&agent_ticket).unwrap();
+        let op_ticket = s.issue_watch_ticket("operator", true, None);
+        assert_eq!(
+            s.issue_watch_ticket("operator", true, Some(&op_ticket)),
+            op_ticket
+        );
+        let agent_ticket = s.issue_watch_ticket("agent", false, None);
+        let (operator, user, agent_validity) = s.authorize_watch_ticket(&agent_ticket).unwrap();
         assert!(!operator);
+        assert_eq!(user, "agent");
         assert!(s.authorize_watch_ticket(&op_ticket).unwrap().0);
         assert!(s.authorize_watch_ticket("unknown").is_none());
         assert_eq!(
-            s.issue_watch_ticket(false, Some(&agent_ticket)),
+            s.issue_watch_ticket("agent", false, Some(&agent_ticket)),
             agent_ticket
         );
         assert!(agent_validity.has_changed().unwrap());
         for _ in 0..18 {
-            s.issue_watch_ticket(false, None);
+            s.issue_watch_ticket("agent", false, None);
         }
         assert!(s.watch_tickets.len() <= 16);
-        let op_ticket = s.issue_watch_ticket(true, None);
+        let op_ticket = s.issue_watch_ticket("operator", true, None);
         s.stop_watchers(true).await;
         assert!(s.authorize_watch_ticket(&op_ticket).unwrap().0);
         assert!(agent_validity.has_changed().is_err());

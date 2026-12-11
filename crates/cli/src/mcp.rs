@@ -1,4 +1,4 @@
-use crate::{Result as CliResult, Service};
+use crate::{AuditCategory, Result as CliResult, Service};
 use rmcp::{
     ErrorData, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -349,6 +349,18 @@ struct Check {
     selector: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct AuditRequest {
+    /// Optional session ID. Reads are limited to profiles visible to the configured grant.
+    session_id: Option<String>,
+    /// Filter to session profile changes/reads or access events.
+    category: Option<AuditCategory>,
+    /// Fetch older events using next_before from the previous page.
+    before: Option<i64>,
+    /// Number of events to return, from 1 to 200. Defaults to 50.
+    limit: Option<u16>,
+}
+
 #[tool_router]
 impl Sessions {
     fn new(service: Service) -> Self {
@@ -381,6 +393,15 @@ impl Sessions {
             Ok(json!({"sessions": sessions}))
         })
         .await
+    }
+
+    #[tool(
+        description = "Read recent session and access audit events for the configured grant. Each event includes the actor, session, action, outcome and timestamp. Use next_before to fetch older events.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    async fn list_session_events(&self, Parameters(a): Parameters<AuditRequest>) -> ToolResult {
+        self.call(move |s| s.audit(a.session_id, a.category, a.before, a.limit))
+            .await
     }
 
     #[tool(

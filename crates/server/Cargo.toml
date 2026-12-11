@@ -25,6 +25,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 vnc-rs = "0.6.0"
 png = "0.18"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 
 [dev-dependencies]
 tower = {version="0.5",features=["util"]}

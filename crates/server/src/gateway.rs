@@ -1,4 +1,4 @@
-use crate::access::Error;
+use crate::access::{Error, OPERATOR};
 use anyhow::{Context, Result, ensure};
 use axum::{
     extract::{Request, State},
@@ -72,6 +72,9 @@ pub async fn authenticate(
             StatusCode::UNAUTHORIZED,
             "operator sign-in required",
         ));
+    }
+    if let Some(event) = request.extensions().get::<crate::audit::EventContext>() {
+        event.actor(OPERATOR, true);
     }
     if !request.method().is_safe()
         && !headers.get(header::ORIGIN).is_some_and(|origin| {
