@@ -560,7 +560,10 @@ test("gateway-authenticated dashboard opens without a token prompt, supports wat
 
 
 test("reads global and per-session activity with filtering, paging and recovery", async t => {
-  const {page, state} = await fixture(t, {initial: [{id: "orders", label: "Orders", url: "https://example.org", status: "idle"}]});
+  const {page, state} = await fixture(t, {
+    initial: [{id: "orders", label: "Orders", url: "https://example.org", status: "idle"}],
+    timezoneId: "America/Los_Angeles",
+  });
   await page.getByLabel("Browser sessions access token").fill("fixture-token");
   await page.getByRole("button", {name: "Connect", exact: true}).click();
   await page.getByRole("link", {name: /Orders/}).waitFor();
@@ -586,7 +589,11 @@ test("reads global and per-session activity with filtering, paging and recovery"
   await activity.getByLabel("Show").selectOption("access");
   await activity.getByText("Browser action · Fill field").waitFor();
   await activity.getByText("This grant permits observation only.").waitFor();
-  await activity.getByText(/4 requests/).waitFor();
+  await activity.getByText("4 requests · Last at 13:27:00").waitFor();
+  const first = activity.locator("li time").first();
+  assert.equal(await first.textContent(), "2026-05-28 13:26:40");
+  assert.equal(await first.getAttribute("datetime"), "2026-05-28T20:26:40.000Z");
+  assert.equal(await activity.getByText("2026-05-28 13:26:50").count(), 2);
   await activity.getByText("No frame").waitFor();
   await activity.getByText("Unidentified · Viewer credential").waitFor();
   assert.deepEqual(state.auditRequests.at(-1), {category: "access"});

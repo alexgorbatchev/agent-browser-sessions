@@ -58,8 +58,19 @@ function message(id, text = "") {
   $(id).hidden = !text;
 }
 
-function dateText(timestamp) {
-  return timestamp ? new Date(timestamp * 1000).toLocaleString() : "";
+const pad = part => String(part).padStart(2, "0");
+
+// Every dashboard time uses the browser's local zone as 24-hour HH:mm, or HH:mm:ss in activity.
+function clockText(timestamp, seconds = false) {
+  const date = new Date(timestamp * 1000);
+  return pad(date.getHours()) + ":" + pad(date.getMinutes()) + (seconds ? ":" + pad(date.getSeconds()) : "");
+}
+
+function dateText(timestamp, seconds = false) {
+  if (!timestamp) return "";
+  const date = new Date(timestamp * 1000);
+  const day = String(date.getFullYear()).padStart(4, "0") + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  return day + " " + clockText(timestamp, seconds);
 }
 
 function setCardTimestamp(value, timestamp) {
@@ -72,11 +83,8 @@ function setCardTimestamp(value, timestamp) {
     time.textContent = "";
     return;
   }
-  const date = new Date(timestamp * 1000);
-  const pad = part => String(part).padStart(2, "0");
-  const day = String(date.getFullYear()).padStart(4, "0") + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
-  time.dateTime = date.toISOString();
-  time.textContent = day + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+  time.dateTime = new Date(timestamp * 1000).toISOString();
+  time.textContent = dateText(timestamp);
 }
 
 function formatInterval(seconds) {
@@ -886,7 +894,7 @@ function activityRow(event) {
   const item = document.createElement("li");
   const time = document.createElement("time");
   time.dateTime = new Date(event.timestamp * 1000).toISOString();
-  time.textContent = dateText(event.timestamp);
+  time.textContent = dateText(event.timestamp, true);
   const body = document.createElement("div");
   const title = document.createElement("strong");
   title.textContent = [event.summary, event.detail].filter(Boolean).join(" · ");
@@ -903,7 +911,7 @@ function activityRow(event) {
     const details = document.createElement("p");
     details.textContent = [
       event.reason === "X-Session-Lease required" ? "A control lease is required." : event.reason,
-      event.count > 1 ? event.count + " requests · Last at " + new Date(event.last_timestamp * 1000).toLocaleTimeString() : "",
+      event.count > 1 ? event.count + " requests · Last at " + clockText(event.last_timestamp, true) : "",
     ].filter(Boolean).join(" · ");
     body.append(details);
   }
