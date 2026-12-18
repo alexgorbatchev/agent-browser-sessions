@@ -425,7 +425,6 @@ impl Session {
     pub fn due(&mut self, time: u64) -> bool {
         self.expire();
         self.lease.is_none()
-            && !self.record.needs_sign_in
             && self.profile.refresh_seconds > 0
             && self
                 .record
@@ -478,6 +477,9 @@ mod tests {
         lease.renew();
         assert!(!lease.matches_view_token(view_token));
         assert!(s.due(now()));
+        s.record.needs_sign_in = true;
+        assert!(s.due(now()), "a pending sign-in keeps the selector check running");
+        s.record.needs_sign_in = false;
         assert!(s.lease("one", &receipt.lease_id).is_err());
         s.lease = Some(Lease::new("two", true));
         let human_receipt = s.lease.as_ref().unwrap().receipt(Some(

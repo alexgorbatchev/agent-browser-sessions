@@ -205,7 +205,8 @@ def run(tmp):
         assert [s["id"] for s in request("/api/sessions", token=PROVISIONER)] == ["new-profile"]
         session("", token=PROVISIONER, status=404)
         request("/api/sessions/new-profile", token=READER, status=404)
-        request("/api/sessions/new-profile/acquire", {}, PROVISIONER, status=423)
+        pending = request("/api/sessions/new-profile/acquire", {}, PROVISIONER)["lease_id"]
+        request("/api/sessions/new-profile/release", {}, PROVISIONER, pending)
         request("/api/sessions/new-profile/takeover", {}, PROVISIONER, status=403)
         request("/api/sessions/new-profile/watch", token=PROVISIONER, status=423)
         for sid, suffix, selector in [("healthy", "", "main"), ("needs-login", "signed-out", "main"),
@@ -331,7 +332,8 @@ def run(tmp):
         request("/desktop/orders/", desktop_cookie=human, status=404)
         lease = session("/acquire", {}, READER)["lease_id"]
         session("/action", {"action": "challenge"}, READER, lease)
-        session("/acquire", {}, READER, status=423)
+        relock = session("/acquire", {}, READER)["lease_id"]
+        session("/release", {}, READER, relock)
         for path in ("/thumbnail", "/watch"):
             session(path)
             session(path, token=READER, status=423)
@@ -454,6 +456,14 @@ def run(tmp):
         wall_lease = request(wall_path + "/acquire", {}, PROVISIONER)["lease_id"]
         assert request(wall_path + "/action", {"action": "read"}, PROVISIONER, wall_lease)["url"] == "https://example.org/signed-out"
         request(wall_path + "/release", {}, PROVISIONER, wall_lease)
+        # Agents settle a pending sign-in themselves by verifying the selector check.
+        managed_path = "/api/sessions/agent-managed"
+        request("/api/provision", {**NEW_PROFILE, "id": "agent-managed"}, PROVISIONER, status=201)
+        managed_lease = request(managed_path + "/acquire", {}, PROVISIONER)["lease_id"]
+        managed = request(managed_path + "/schedule", setup_check, PROVISIONER, managed_lease)
+        assert managed["sign_in_state"] == "verified" and managed["last_check_result"] == "verified"
+        request(managed_path + "/release", {}, PROVISIONER, managed_lease)
+        assert request(managed_path, token=PROVISIONER)["status"] == "idle"
         request("/api/sessions/healthy/schedule/disable", {}, token=READER, status=404)
         request(setup_path + "/schedule/disable", {}, token=EDITOR, status=404)
         healthy_schedule = "/api/sessions/healthy/schedule/disable"

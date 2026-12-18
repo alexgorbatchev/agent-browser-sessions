@@ -55,7 +55,6 @@ pub async fn run(st: Shared) {
                     }
                 });
             } else if s.due(now()) || s.needs_recovery_check() {
-                let recovery = s.record.recheck_after_control;
                 s.record.recheck_after_control = false;
                 let st = st.clone();
                 tokio::spawn(async move {
@@ -69,10 +68,8 @@ pub async fn run(st: Shared) {
                                 s.stop_watchers(true).await;
                             }
                             if ready {
-                                if recovery {
-                                    s.record.needs_sign_in = false;
-                                    s.record.notification = None;
-                                }
+                                s.record.needs_sign_in = false;
+                                s.record.notification = None;
                                 s.record.last_synced = s.record.last_checked;
                                 s.record.last_refreshed = Some(now());
                                 s.record.last_check_result = Some(

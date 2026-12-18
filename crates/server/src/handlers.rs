@@ -164,7 +164,7 @@ pub async fn setup_check(
     let mut session = st.get(&h, &id).await?;
     p.require_management(session.record.provisioned_by.as_deref())?;
     let lease_id = lease_header(&h)?;
-    if session.lease(&p.name, lease_id)?.human || session.record.needs_sign_in {
+    if session.lease(&p.name, lease_id)?.human {
         return Err(private());
     }
     let profile = Profile {
@@ -223,6 +223,10 @@ pub async fn setup_check(
     let previous = std::mem::replace(&mut session.profile, profile);
     let record = session.record.clone();
     session.record.check_verified = true;
+    // A verified selector is the sign-in signal, so it also settles a pending sign-in.
+    session.record.needs_sign_in = false;
+    session.record.recheck_after_control = false;
+    session.record.notification = None;
     session.record.last_checked = Some(now());
     session.record.last_synced = session.record.last_checked;
     session.record.last_refreshed = session.record.last_checked;
@@ -317,9 +321,8 @@ async fn claim(
             return Err(busy());
         }
     }
-    if s.record.needs_sign_in && !human {
-        return Err(private());
-    }
+    // A pending sign-in does not lock agents out: they decide what to do with the
+    // session, and only the selector check or the operator settles its state.
     // Closing the old controller is immediate: each browser command requires the
     // live lease, and the session mutex spans the actual driver operation.
     if human {
@@ -937,7 +940,7 @@ pub async fn frame_view(
     let lease = s
         .lease
         .as_ref()
-        .filter(|lease| !s.record.needs_sign_in && lease.matches_view_token(token))
+        .filter(|lease| lease.matches_view_token(token))
         .ok_or_else(denied)?;
     event.actor(&lease.user, lease.user == OPERATOR);
     let b = s.browser.as_ref().ok_or_else(fail)?;
