@@ -185,7 +185,7 @@ pub async fn setup_check(
     let page = browser
         .wait_for_page(&profile.ready_selector, CHECK_READY_WAIT)
         .await?;
-    ensure_page(&st, &mut session, &page).await?;
+    ensure_page(&session, &page)?;
     if !page.ready {
         return Err(bad("selector is missing in the signed-in browser"));
     }
@@ -215,7 +215,7 @@ pub async fn setup_check(
         .ok_or_else(fail)?
         .page(&profile.ready_selector)
         .await?;
-    ensure_page(&st, &mut session, &page).await?;
+    ensure_page(&session, &page)?;
     session.lease(&p.name, lease_id)?;
     if !page.ready {
         return Err(bad("selector is missing in the signed-in browser"));
@@ -336,8 +336,9 @@ async fn claim(
     let selector = s.profile.ready_selector.clone();
     let browser = s.open(&st.dir, st.proxy).await?;
     if !human {
-        let page = browser.page(&selector).await?;
-        ensure_page(st, &mut s, &page).await?;
+        // An agent may take a browser that a redirect left elsewhere and navigate
+        // it back; its actions stay confined to the profile's origin.
+        ensure_reachable(&browser.page(&selector).await?)?;
     }
     let lease = Lease::new(&p.name, human);
     let receipt = lease.receipt(frame_url(st, id));
@@ -381,16 +382,18 @@ pub async fn release(
         let sel = s.profile.ready_selector.clone();
         let b = s.browser.as_ref().ok_or_else(fail)?;
         // Operator relinquishes private mode explicitly. Always re-open the configured
-        // starting page before restoring observers or agent access.
+        // starting page before restoring observers or agent access. Without a
+        // configured selector the operator's word is the only sign-in signal.
         b.navigate(&url).await?;
-        let page = if sel.is_empty() {
-            b.page(&sel).await?
-        } else {
-            b.wait_for_page(&sel, CHECK_READY_WAIT).await?
-        };
-        ensure_page(&st, &mut s, &page).await?;
-        if !page.ready {
-            return Err(private());
+        if !sel.is_empty() {
+            let page = b.wait_for_page(&sel, CHECK_READY_WAIT).await?;
+            ensure_reachable(&page)?;
+            if !s.on_site(&page) || !page.ready {
+                return Err(Error::new(
+                    StatusCode::LOCKED,
+                    "the configured selector is not visible on the check page",
+                ));
+            }
         }
         s.record.needs_sign_in = false;
         s.record.recheck_after_control = false;
@@ -439,21 +442,18 @@ pub async fn abandon(
     s.lease = None;
     Ok(Json(s.view()))
 }
-async fn ensure_page(st: &Shared, s: &mut Session, page: &crate::browser::Page) -> Result<()> {
+fn ensure_reachable(page: &crate::browser::Page) -> Result<()> {
     if page.url.starts_with("chrome-error:") || page.url == "about:blank" {
         return Err(fail());
     }
-    if !s.protected_page(page) {
-        s.record.challenge();
-        s.record.last_checked = Some(now());
-        s.record.last_check_result = Some("needs_sign_in".into());
-        s.stop_watchers(true).await;
-        s.invalidate_thumb();
-        if !s.lease.as_ref().is_some_and(|l| l.human) {
-            s.lease = None;
-        }
-        st.save(s).await?;
-        return Err(private());
+    Ok(())
+}
+/// Confines agent access to the profile's origin. Page content never changes the
+/// sign-in state; only the configured selector check and explicit requests do.
+fn ensure_page(s: &Session, page: &crate::browser::Page) -> Result<()> {
+    ensure_reachable(page)?;
+    if !s.on_site(page) {
+        return Err(bad("the page is outside the profile's origin"));
     }
     Ok(())
 }
@@ -577,7 +577,11 @@ pub async fn action(
         }
         let b = s.browser.as_ref().ok_or_else(fail)?;
         let page = b.page(&selector).await?;
-        ensure_page(&st, &mut s, &page).await?;
+        if matches!(cmd, Action::Navigate { .. }) {
+            ensure_reachable(&page)?;
+        } else {
+            ensure_page(&s, &page)?;
+        }
     }
     let b = s.browser.as_ref().ok_or_else(fail)?;
     let mut reply = json!({"ok": true});
@@ -728,7 +732,7 @@ pub async fn action(
     }?;
     if !human {
         let page = b.page(&selector).await?;
-        ensure_page(&st, &mut s, &page).await?;
+        ensure_page(&s, &page)?;
     }
     Ok(Json(reply))
 }
@@ -775,7 +779,7 @@ pub async fn visual_action(
         return Err(bad("visual control requires a single browser tab"));
     }
     let page = browser.page(&selector).await?;
-    ensure_page(&st, &mut session, &page).await?;
+    ensure_page(&session, &page)?;
     let remaining = session.lease(&principal.name, lease_id)?.remaining();
     session.last_used = Instant::now();
     let browser = session.browser.as_ref().ok_or_else(fail)?;
@@ -786,7 +790,7 @@ pub async fn visual_action(
         return Err(bad("visual control requires a single browser tab"));
     }
     let page = browser.page(&selector).await?;
-    ensure_page(&st, &mut session, &page).await?;
+    ensure_page(&session, &page)?;
     session.lease(&principal.name, lease_id)?;
     session.invalidate_thumb();
     Ok(Json(json!({"png": STANDARD.encode(screenshot)})))
@@ -878,7 +882,7 @@ pub async fn programmatic_action(
         .ok_or_else(fail)?
         .page(&selector)
         .await?;
-    ensure_page(&st, &mut session, &page).await?;
+    ensure_page(&session, &page)?;
     let remaining = session.lease(&principal.name, lease_id)?.remaining();
     if remaining < crate::programmatic::DEADLINE {
         return Err(bad("renew the lease before using programmatic tools"));
@@ -890,7 +894,7 @@ pub async fn programmatic_action(
         .await
         .map_err(|_| crate::access::stale())?;
     let page = browser.page(&selector).await?;
-    ensure_page(&st, &mut session, &page).await?;
+    ensure_page(&session, &page)?;
     session.lease(&principal.name, lease_id)?;
     Ok(Json(result?))
 }
@@ -938,11 +942,11 @@ pub async fn frame_view(
     event.actor(&lease.user, lease.user == OPERATOR);
     let b = s.browser.as_ref().ok_or_else(fail)?;
     let page = b.page(&s.profile.ready_selector).await?;
-    ensure_page(&st, &mut s, &page).await?;
+    ensure_page(&s, &page)?;
     let b = s.browser.as_ref().ok_or_else(fail)?;
     let bytes = Bytes::from(b.screenshot(false).await?);
     let page = b.page(&s.profile.ready_selector).await?;
-    ensure_page(&st, &mut s, &page).await?;
+    ensure_page(&s, &page)?;
     Ok(image(bytes, now()))
 }
 pub async fn watch_desktop(
@@ -966,7 +970,7 @@ pub async fn watch_desktop(
     };
     if !sign_in_preview {
         let page = b.page(&s.profile.ready_selector).await?;
-        ensure_page(&st, &mut s, &page).await?;
+        ensure_page(&s, &page)?;
     }
     let ticket = s.issue_watch_ticket(&p.name, p.operator, desktop::watch_credential(&h));
     Ok((
@@ -1003,13 +1007,13 @@ async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Resp
     };
     if !controller && !sign_in_preview {
         let page = b.page(&s.profile.ready_selector).await?;
-        ensure_page(st, &mut s, &page).await?;
+        ensure_page(&s, &page)?;
     }
     let b = s.browser.as_ref().ok_or_else(fail)?;
     let bytes = Bytes::from(b.screenshot(small).await?);
     if !controller && !sign_in_preview {
         let page = b.page(&s.profile.ready_selector).await?;
-        ensure_page(st, &mut s, &page).await?;
+        ensure_page(&s, &page)?;
     }
     if small {
         let captured = st.save_thumbnail(&s.profile.id, &bytes).await;

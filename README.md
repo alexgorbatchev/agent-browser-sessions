@@ -5,7 +5,7 @@
 - **Persistent sign-in.** Each session has its own Chromium profile on disk. An operator can take control to handle a website login or MFA prompt.
 - **One controller per browser.** An agent acquires a renewable lease for a job. Other authorized users can watch. Operator takeover immediately invalidates the agent's lease.
 - **Session overview.** Visible thumbnails update roughly once per second. Open a session to watch the full-size view or take private control in Selkies. On narrow screens, use Pan to move around the full-size desktop or Fit to see the entire display.
-- **Scheduled checks.** Each profile can revisit a page and look for an element visible after login. The dashboard records the result and flags sign-in challenges.
+- **Scheduled checks.** Each profile can revisit a page and look for an element visible after login. That selector alone decides whether the session is still signed in: when it is missing, the broker pauses the session for sign-in. Page content such as login forms never changes the sign-in state.
 
 # How It Works
 

@@ -354,10 +354,9 @@ impl Session {
         }
         Ok(self.browser.as_ref().expect("browser started"))
     }
-    pub fn protected_page(&self, p: &Page) -> bool {
-        !p.challenge
-            && egress::website(&p.url)
-                .is_ok_and(|u| u.origin().ascii_serialization() == self.profile.origin())
+    pub fn on_site(&self, p: &Page) -> bool {
+        egress::website(&p.url)
+            .is_ok_and(|u| u.origin().ascii_serialization() == self.profile.origin())
     }
     pub fn view(&mut self) -> View {
         self.expire();

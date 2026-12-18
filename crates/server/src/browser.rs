@@ -28,7 +28,6 @@ pub struct Browser {
 #[derive(Deserialize)]
 pub struct Page {
     pub url: String,
-    pub challenge: bool,
     pub ready: bool,
 }
 
@@ -73,10 +72,8 @@ fn exception_message(details: &Value) -> String {
 
 const PAGE_STATE: &str = r#"
     const visible = e => !!e && e.getClientRects().length > 0;
-    const challenge = [...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],iframe[src^="https://challenges.cloudflare.com/"]')].some(visible)
-        || !!document.querySelector('script[src^="/cdn-cgi/challenge-platform/"]');
     return {url: document.documentURI.startsWith('chrome-error:') ? document.documentURI : location.href,
-            challenge, ready: !arguments[0] || visible(document.querySelector(arguments[0]))};
+            ready: !arguments[0] || visible(document.querySelector(arguments[0]))};
 "#;
 
 // The broker holds the data directory lock and serializes launches for each profile.
@@ -415,9 +412,8 @@ impl Browser {
         loop {
             match self.page(ready).await {
                 Ok(page) => {
-                    let settled = page.challenge
-                        || page.url.starts_with("chrome-error:")
-                        || (!ready.is_empty() && page.ready);
+                    let settled =
+                        page.url.starts_with("chrome-error:") || (!ready.is_empty() && page.ready);
                     if settled || Instant::now() >= deadline {
                         return Ok(page);
                     }
@@ -435,7 +431,7 @@ impl Browser {
     pub async fn read(&self, origin: &str, selector: &str) -> Result<(Value, bool)> {
         // Read content and validate the precise document in one renderer turn.
         let script = format!("const page = (() => {{{PAGE_STATE}}})();
-            if (page.challenge || page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return null;
+            if (page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return null;
             return {{ready:page.ready, page:{{title:document.title,text:(document.body?.innerText||'').slice(0,64000),url:location.href}}}};");
         let result = self.script(&script, json!([selector, origin])).await?;
         anyhow::ensure!(!result.is_null(), "page changed during read");
@@ -447,7 +443,7 @@ impl Browser {
     pub async fn check_candidates(&self, origin: &str) -> Result<Value> {
         let script = format!(
             r#"const page = (() => {{{PAGE_STATE}}})();
-            if (page.challenge || page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return null;
+            if (page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return null;
             const controls = document.querySelectorAll("a[id],button[id],[aria-label],[data-testid]");
             const candidates = new Map();
             for (const node of controls) {{
@@ -570,7 +566,7 @@ impl Browser {
         }
         let script = format!(
             r#"const page = (() => {{{PAGE_STATE}}})();
-            if (page.challenge || page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return {{state: "interrupted", url: page.url}};
+            if (page.url.startsWith('chrome-error:') || location.origin !== arguments[1]) return {{state: "interrupted", url: page.url}};
             let selOk = true;
             if (arguments[2]) {{
                 let el;

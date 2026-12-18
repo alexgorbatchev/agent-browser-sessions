@@ -343,11 +343,11 @@ def run(tmp):
         assert session("")["status"] == "needs_sign_in"
         assert session("")["control_mode"] == "none"
         request("/watch/orders/ticket", {}, token=READER, status=423)
-        eventually(lambda: {e["session_id"] for e in hook.events} == {"orders", "needs-login"})
-        assert len(hook.events) == 2
+        eventually(lambda: {e["session_id"] for e in hook.events} == {"orders", "needs-login", "changed"})
+        assert len(hook.events) == 3
         healthy = request("/api/sessions/healthy")
         assert healthy["last_synced"] and healthy["last_refreshed"]
-        assert request("/api/sessions/changed")["status"] == "error"
+        assert request("/api/sessions/changed")["status"] == "needs_sign_in"
         assert request("/api/sessions/offline")["last_synced"] is None
         assert session("")["last_synced"]
     with running(env):
@@ -445,6 +445,15 @@ def run(tmp):
         assert after_release["refresh_seconds"] == 900
         assert after_release["check_state"] == "active"
         assert after_release["sign_in_state"] == "verified"
+        # Page content never decides sign-in: a handoff without a selector trusts the operator.
+        wall_path = "/api/sessions/login-wall"
+        request("/api/provision", {**NEW_PROFILE, "id": "login-wall", "url": "https://example.org/signed-out"}, PROVISIONER, status=201)
+        wall = request("/sign-in" + wall_path + "/takeover", {}, token=None, extra=trusted)["lease_id"]
+        wall_released = request("/sign-in" + wall_path + "/release", {}, None, wall, extra=trusted)
+        assert wall_released["status"] == "idle" and wall_released["last_check_result"] == "handoff_unverified"
+        wall_lease = request(wall_path + "/acquire", {}, PROVISIONER)["lease_id"]
+        assert request(wall_path + "/action", {"action": "read"}, PROVISIONER, wall_lease)["url"] == "https://example.org/signed-out"
+        request(wall_path + "/release", {}, PROVISIONER, wall_lease)
         request("/api/sessions/healthy/schedule/disable", {}, token=READER, status=404)
         request(setup_path + "/schedule/disable", {}, token=EDITOR, status=404)
         healthy_schedule = "/api/sessions/healthy/schedule/disable"
@@ -460,7 +469,9 @@ def run(tmp):
         human = session("/takeover", {})["lease_id"]
         session("/release", {}, lease=human)
         lease = session("/acquire", {}, READER)["lease_id"]
-        session("/action", {"action": "navigate", "url": "https://example.org/signed-out"}, READER, lease, status=423)
+        session("/action", {"action": "navigate", "url": "https://example.org/signed-out"}, READER, lease)
+        assert session("")["status"] == "active"
+        session("/action", {"action": "challenge"}, READER, lease)
         assert session("")["status"] == "needs_sign_in"
         session("/thumbnail")
         session("/watch")

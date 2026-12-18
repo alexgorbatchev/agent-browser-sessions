@@ -39,27 +39,22 @@ def script(expression):
         return {"__abs_ok": True, "value": {"count": 2}}
     body, args = expression.rsplit("}).apply(null, ", 1)
     args = json.loads(args[:-1])
-    if "const challenge" in body:
+    if "const visible = e =>" in body:
         if "selOk" in body:
             matched = args[2] != ".never" and args[3] != "missing-text"
             return {"state": "matched" if matched else "waiting", "url": url}
-        ready = args[0] != ".missing" and "/signed-out" not in url
-        challenge = "/signed-out" in url
+        ready = not args[0] or (args[0] != ".missing" and "/signed-out" not in url)
         if args[0] == ".account-only":
             polls += 1
-            if guest:
-                ready = False
-                challenge = polls >= 2
-            else:
-                ready = url.endswith("/account") and polls >= 3
+            ready = not guest and url.endswith("/account") and polls >= 3
         if "document.body?.innerText" in body:
             return {"page": {"text": "Orders", "url": url, "title": "Account"}, "ready": ready}
         if "const controls" in body:
-            if challenge or not url.startswith(args[1] + "/"):
+            if not url.startswith(args[1] + "/"):
                 return None
             return {"url": url, "candidates": [{"selector": ".account-only", "label": "Account"}]}
         return {"url": "chrome-error://chromewebdata" if "/unreachable" in url else url,
-                "ready": ready, "challenge": challenge}
+                "ready": ready}
     if "scale:Math.min" in body:
         return {"x": 0, "y": 0, "width": 1280, "height": 800, "scale": 0.25}
     if "window.scrollBy" in body:

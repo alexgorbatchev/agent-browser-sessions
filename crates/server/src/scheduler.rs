@@ -158,11 +158,7 @@ async fn check(st: &Shared, s: &mut Session) -> anyhow::Result<bool> {
         !p.url.starts_with("chrome-error:") && p.url != "about:blank",
         "unreachable site"
     );
-    if !s.protected_page(&p) {
-        return Ok(false);
-    }
-    // A changed selector or a slowly rendered page alone does not establish
-    // logout. Keep the failure retryable until the browser sees a challenge.
-    anyhow::ensure!(p.ready, "expected authenticated content is missing");
-    Ok(true)
+    // The configured selector is the only sign-in signal: the session is signed
+    // in exactly when the check page stays on the profile's origin and shows it.
+    Ok(s.on_site(&p) && p.ready)
 }
