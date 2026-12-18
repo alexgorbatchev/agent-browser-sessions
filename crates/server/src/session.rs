@@ -478,7 +478,10 @@ mod tests {
         assert!(!lease.matches_view_token(view_token));
         assert!(s.due(now()));
         s.record.needs_sign_in = true;
-        assert!(s.due(now()), "a pending sign-in keeps the selector check running");
+        assert!(
+            s.due(now()),
+            "a pending sign-in keeps the selector check running"
+        );
         s.record.needs_sign_in = false;
         assert!(s.lease("one", &receipt.lease_id).is_err());
         s.lease = Some(Lease::new("two", true));

@@ -593,13 +593,15 @@ impl Sessions {
     )]
     async fn enable_login_checks(&self, Parameters(a): Parameters<Check>) -> ToolResult {
         self.call(move |s| {
-            leased(&s, &a.id, |lease| {
+            // Report the session as released rather than the leased snapshot.
+            leased_with_release(&s, &a.id, |lease| {
                 s.send(
                     &["api", "sessions", &a.id, "schedule"],
                     Some(json!({"url":a.url,"ready_selector":a.selector})),
                     Some(lease),
                 )
             })
+            .map(|(_, released)| released)
         })
         .await
     }
@@ -642,6 +644,16 @@ fn leased(
     id: &str,
     call: impl FnOnce(&str) -> CliResult<Value>,
 ) -> CliResult<Value> {
+    leased_with_release(service, id, call).map(|(value, _)| value)
+}
+
+/// Runs `call` under a fresh lease and returns its result with the session view
+/// the service reported on release.
+fn leased_with_release(
+    service: &Service,
+    id: &str,
+    call: impl FnOnce(&str) -> CliResult<Value>,
+) -> CliResult<(Value, Value)> {
     let receipt = service.send(&["api", "sessions", id, "acquire"], Some(json!({})), None)?;
     let lease = receipt["lease_id"]
         .as_str()
@@ -652,10 +664,7 @@ fn leased(
         Some(json!({})),
         Some(lease),
     );
-    result.and_then(|value| {
-        release?;
-        Ok(value)
-    })
+    result.and_then(|value| Ok((value, release?)))
 }
 
 #[tool_handler(router = self.tool_router)]

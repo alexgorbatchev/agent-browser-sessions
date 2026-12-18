@@ -4,7 +4,7 @@ description: Use when operating Agent Browser Sessions to manage persistent brow
 author: alexgorbatchev
 metadata:
   created_on: "2026-12-07 14:07"
-  last_modified: "2026-12-16 05:06"
+  last_modified: "2026-12-18 10:50"
   status: current
 ---
 
@@ -21,7 +21,7 @@ Set `BROWSER_SESSIONS_URL` to the service's HTTP(S) base URL (default `http://12
 
 With operator authorization, `create ID --label NAME --url URL` registers a profile (ID: 1–64 lowercase ASCII letters, digits, hyphens). `--refresh-seconds SECONDS` (at least 30) with `--ready-selector CSS_SELECTOR` enables scheduled login checks; pick a read-only account page and a selector that identifies a signed-in user.
 
-With a provisioning grant, `provision ID --label NAME --url URL` (reuse the ID on retry). If sign-in is needed, share its `sign_in_url` and wait for the person to finish. Then acquire, navigate to a read-only account page on that origin, run `check-candidates ID`, and `enable-checks ID URL SELECTOR`, trying another candidate if verification fails. Report success only after the response confirms a 15-minute check interval; otherwise report the failure. Release the lease.
+With a provisioning grant, `provision ID --label NAME --url URL` (reuse the ID on retry). If sign-in is needed, share its `sign_in_url` and wait for the person to finish signing in; a session awaiting sign-in can still be acquired, and a verified check settles it. Then acquire, navigate to a read-only account page on that origin, run `check-candidates ID`, and `enable-checks ID URL SELECTOR`, trying another candidate if verification fails. Report success only after the response confirms a 15-minute check interval; otherwise report the failure. Release the lease.
 
 ## MCP
 

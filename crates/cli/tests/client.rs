@@ -530,14 +530,14 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             Some(json!({"url":site,"ready_selector":marker})),
             true,
             200,
-            json!({"refresh_seconds":900}),
+            json!({"refresh_seconds":900,"control_mode":"agent"}),
         ),
         (
             "/api/sessions/orders/release",
             Some(json!({})),
             true,
             200,
-            json!({"ok":true}),
+            json!({"refresh_seconds":900,"control_mode":"none"}),
         ),
         (
             "/api/sessions/orders/schedule/disable",
@@ -707,6 +707,7 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
     );
     let schedule = call(8, "enable_login_checks", args);
     assert_eq!(schedule["structuredContent"]["refresh_seconds"], 900);
+    assert_eq!(schedule["structuredContent"]["control_mode"], "none");
     let session = json!({"id":"orders"});
     let lease = json!({"id":"orders","lease_id":"test-lease"});
     let paused = call(9, "disable_login_checks", session.clone());
