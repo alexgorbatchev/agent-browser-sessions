@@ -221,8 +221,11 @@ function sizeDesktop() {
   const native = narrow && !fitDesktop;
   const pan = native && (!control || panDesktop);
   const showToggle = !!control && (narrowViewer.matches || inMobile);
+  $("detail").classList.toggle("mobile-active", inMobile);
+  $("detail").classList.toggle("desktop-narrow", narrow);
   $("view-mode").hidden = !showToggle;
   $("view-mode-label").textContent = inMobile ? "Desktop" : "Mobile";
+  $("view-mode").setAttribute("aria-label", inMobile ? "Desktop" : "Mobile");
   $("view-mode").title = inMobile
     ? "Switch to the full desktop viewer"
     : "Switch to the phone-friendly mobile viewport";
@@ -898,7 +901,9 @@ function renderSignIn(session, own, expired) {
       title: "Private control expired",
       text: expiredControl.reason,
       meta: [signInStateText(session), "Checks: " + checkStateText(session)].join(" · "),
-      actions: pending ? [{label: "Open sign-in", primary: true, onClick: () => $("control").click()}] : [],
+      actions: session.status !== "private"
+        ? [{label: pending ? "Open sign-in" : "Take control", primary: true, onClick: () => $("control").click()}]
+        : [],
     });
     return;
   }
@@ -930,6 +935,7 @@ function renderSignIn(session, own, expired) {
       title: "Check failed",
       text: "The browser hit an error. Tell the agent and close this tab.",
       meta: "Last check: " + lastCheckText(session),
+      actions: [{label: "Take control", onClick: () => $("control").click()}],
     });
     return;
   }
@@ -941,6 +947,7 @@ function renderSignIn(session, own, expired) {
       : pendingVerify ? "Control handed back · Verification pending"
       : "Control handed back · No validated check",
     text: "The agent can resume. You can close this tab.",
+    actions: [{label: "Take control", onClick: () => $("control").click()}],
   });
 }
 

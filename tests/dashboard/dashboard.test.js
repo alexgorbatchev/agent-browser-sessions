@@ -839,4 +839,14 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
   await page.getByRole("button", {name: "Done signing in"}).click();
   await page.getByRole("heading", {name: "Control handed back · No validated check"}).waitFor();
   assert.equal(await page.locator("#mobile-stage").isVisible(), false);
+  const handbackHeader = await page.locator(".toolbar").boundingBox();
+  assert.ok(handbackHeader.height <= 56, `expected single-row compact handback header, got ${handbackHeader.height}`);
+  // Reopening control from a handed-back sign-in link works in one tap.
+  await page.getByRole("button", {name: "Take control"}).click();
+  await page.locator("#mobile-canvas").waitFor({state: "visible"});
+  assert.equal(wsCount, 4);
+  const activeHeader = await page.locator(".toolbar").boundingBox();
+  const activeNav = await page.locator("#mobile-bar").boundingBox();
+  assert.ok(activeHeader.height <= 56, `expected single-row compact mobile toolbar, got ${activeHeader.height}`);
+  assert.ok(activeHeader.height + activeNav.height <= 104, `expected compact total mobile chrome, got ${activeHeader.height + activeNav.height}`);
 });
