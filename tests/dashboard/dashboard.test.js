@@ -639,3 +639,215 @@ test("reads global and per-session activity with filtering, paging and recovery"
   await page.getByRole("button", {name: "Connect", exact: true}).waitFor();
   assert.equal(await activity.isVisible(), false);
 });
+
+test("mobile private handoff streams a phone viewport with 1-finger scroll, smart keyboard, select picker, tabs, external URL, and Desktop fallback", async t => {
+  const {page, state} = await fixture(t, {
+    signIn: "protected",
+    initial: [{...profiles[2], label: "SpotHero", url: "https://spothero.com/checkout"}],
+  });
+  await page.setViewportSize({width: 412, height: 915});
+  const wsEvents = [];
+  let activeWs = null;
+  let wsCount = 0;
+  const openedUrls = [];
+  await page.addInitScript(() => {
+    window.__opened = [];
+    window.open = (url, target, features) => {
+      window.__opened.push({url, target, features});
+      return null;
+    };
+  });
+  const sampleJpeg = await page.screenshot({type: "jpeg", quality: 60});
+  await page.routeWebSocket("ws://dashboard.test/desktop/*/mobile", ws => {
+    wsCount++;
+    activeWs = ws;
+    ws.send(JSON.stringify({
+      type: "meta",
+      width: 412,
+      height: 680,
+      url: "https://spothero.com/checkout/reservation-42",
+      canBack: true,
+      canForward: false,
+      tabs: [{id: "tab-1", title: "SpotHero Checkout", url: "https://spothero.com/checkout/reservation-42", primary: true, active: true}],
+    }));
+    ws.onMessage(raw => {
+      const msg = JSON.parse(String(raw));
+      wsEvents.push(msg);
+      if (msg.type === "resize") {
+        ws.send(sampleJpeg);
+      } else if (msg.type === "tap" && msg.y < 120) {
+        ws.send(JSON.stringify({
+          type: "focus", kind: "input", inputType: "email", inputMode: "email",
+          autocomplete: "email", label: "Email", placeholder: "you@example.com",
+          isPassword: false, isMultiline: false,
+        }));
+      } else if (msg.type === "tap" && msg.y >= 120 && msg.y < 220) {
+        ws.send(JSON.stringify({
+          type: "focus", kind: "iframe", label: "Card number",
+        }));
+      } else if (msg.type === "tap" && msg.y >= 220 && msg.y < 320) {
+        ws.send(JSON.stringify({
+          type: "focus", kind: "select", label: "Expiration Month", multiple: false,
+          options: [
+            {index: 0, value: "01", label: "01 - January", disabled: false, selected: true, group: "Q1"},
+            {index: 1, value: "02", label: "02 - February", disabled: false, selected: false, group: "Q1"},
+          ],
+        }));
+      } else if (msg.type === "tap" && msg.y >= 320 && msg.y < 420) {
+        ws.send(JSON.stringify({
+          type: "focus", kind: "select", label: "Extras", multiple: true,
+          options: [
+            {index: 0, value: "ev", label: "EV Charger", disabled: false, selected: false, group: null},
+            {index: 1, value: "covered", label: "Covered", disabled: false, selected: true, group: null},
+          ],
+        }));
+      } else if (msg.type === "tap") {
+        ws.send(JSON.stringify({type: "focus", kind: "none"}));
+      }
+    });
+  });
+
+  await page.goto("http://dashboard.test/sign-in/protected");
+  await page.getByRole("button", {name: "Done signing in"}).waitFor();
+  await page.locator("#mobile-canvas").waitFor({state: "visible"});
+  assert.equal(state.desktopLoads, 0, "mobile mode should not spawn desktop Selkies iframe");
+  assert.equal(wsCount, 1);
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "resize")));
+  await page.locator("#mobile-url").getByText("spothero.com/checkout/reservation-42").waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await t.waitFor(async () => {
+    const dims = await page.locator("#mobile-canvas").evaluate(c => [c.width, c.height]);
+    assert.ok(dims[0] > 0 && dims[1] > 0);
+  });
+
+  // Tap email field -> input bar adapts type/placeholder and streams Gboard-style autocorrect diffs.
+  const canvasBox = await page.locator("#mobile-canvas").boundingBox();
+  await page.mouse.click(canvasBox.x + 120, canvasBox.y + 80);
+  await t.waitFor(async () => assert.equal(await page.locator("#mobile-text-input").getAttribute("type"), "email"));
+  assert.equal(await page.locator("#mobile-input-bar").getAttribute("data-focused"), "true");
+  const input = page.locator("#mobile-text-input");
+  await input.fill("teh");
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "text" && e.text === "teh")));
+  await input.fill("the");
+  await t.waitFor(() => {
+    assert.ok(wsEvents.filter(e => e.type === "key" && e.key === "Backspace").length >= 2);
+    assert.ok(wsEvents.some(e => e.type === "text" && e.text === "he"));
+  });
+  await page.getByRole("button", {name: "Backspace"}).click();
+  await page.getByRole("button", {name: "Next field"}).click();
+  await page.getByRole("button", {name: "Previous field"}).click();
+  await t.waitFor(() => {
+    assert.ok(wsEvents.some(e => e.type === "key" && e.key === "Tab" && e.shift === false));
+    assert.ok(wsEvents.some(e => e.type === "key" && e.key === "Tab" && e.shift === true));
+  });
+  await input.press("Backspace");
+  await page.getByRole("button", {name: "Send Enter"}).click();
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "key" && e.key === "Enter")));
+
+  // Cross-origin iframe focus (e.g. Stripe card field) and focus clear.
+  await page.mouse.click(canvasBox.x + 120, canvasBox.y + 160);
+  await t.waitFor(async () => {
+    assert.match(await input.getAttribute("placeholder"), /Card number/);
+  });
+  await page.mouse.click(canvasBox.x + 120, canvasBox.y + 480);
+  await t.waitFor(async () => assert.equal(await page.locator("#mobile-input-bar").getAttribute("data-focused"), "false"));
+
+  // Single-select picker with optgroup, then multi-select picker.
+  await page.mouse.click(canvasBox.x + 120, canvasBox.y + 260);
+  await page.getByRole("heading", {name: "Expiration Month"}).waitFor();
+  await page.getByRole("option", {name: "02 - February"}).click();
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "select" && e.indices[0] === 1)));
+  assert.equal(await page.locator("#mobile-select-sheet").evaluate(d => d.open), false);
+
+  await page.mouse.click(canvasBox.x + 120, canvasBox.y + 360);
+  await page.getByRole("heading", {name: "Extras"}).waitFor();
+  await page.getByRole("option", {name: "EV Charger"}).click();
+  await page.locator("#mobile-select-done").click();
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "select" && e.indices.includes(0) && e.indices.includes(1))));
+
+  // Touch 1-finger scroll + touch tap + wheel scroll.
+  await page.locator("#mobile-canvas").evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const makeTouch = (x, y) => new Touch({identifier: 1, target: el, clientX: rect.left + x, clientY: rect.top + y});
+    el.dispatchEvent(new TouchEvent("touchstart", {touches: [makeTouch(150, 300)], changedTouches: [makeTouch(150, 300)], bubbles: true, cancelable: true}));
+    el.dispatchEvent(new TouchEvent("touchmove", {touches: [makeTouch(150, 220)], changedTouches: [makeTouch(150, 220)], bubbles: true, cancelable: true}));
+    el.dispatchEvent(new TouchEvent("touchend", {touches: [], changedTouches: [makeTouch(150, 220)], bubbles: true, cancelable: true}));
+    el.dispatchEvent(new TouchEvent("touchstart", {touches: [makeTouch(100, 90)], changedTouches: [makeTouch(100, 90)], bubbles: true, cancelable: true}));
+    el.dispatchEvent(new TouchEvent("touchend", {touches: [], changedTouches: [makeTouch(100, 90)], bubbles: true, cancelable: true}));
+    el.dispatchEvent(new WheelEvent("wheel", {clientX: rect.left + 100, clientY: rect.top + 100, deltaY: 90, bubbles: true, cancelable: true}));
+  });
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "scroll" && e.dy > 0)));
+
+  // Navigation bar + multi-tab switcher + Open in device browser + Fullscreen + phone Back button.
+  await page.getByRole("button", {name: "Enter full screen"}).click();
+  await page.getByRole("button", {name: "Exit full screen"}).waitFor({state: "visible"});
+  assert.equal(await page.locator("#mobile-bar").isVisible(), false);
+  assert.equal(await page.locator("#mobile-input-bar").isVisible(), false);
+  await page.getByRole("button", {name: "Toggle keyboard bar"}).click();
+  assert.equal(await page.locator("#mobile-input-bar").isVisible(), true);
+  // Phone Back button navigates remote browser back instead of leaving the session.
+  const backCountBefore = wsEvents.filter(e => e.type === "nav" && e.action === "back").length;
+  await page.evaluate(() => history.back());
+  await t.waitFor(() => {
+    assert.ok(wsEvents.filter(e => e.type === "nav" && e.action === "back").length > backCountBefore);
+  });
+  await page.getByRole("button", {name: "Exit full screen"}).click();
+  await page.locator("#mobile-bar").waitFor({state: "visible"});
+
+  await page.getByRole("button", {name: "Back", exact: true}).click();
+  await page.getByRole("button", {name: "Reload page"}).click();
+  await t.waitFor(() => {
+    assert.ok(wsEvents.some(e => e.type === "nav" && e.action === "back"));
+    assert.ok(wsEvents.some(e => e.type === "nav" && e.action === "reload"));
+  });
+  await page.getByRole("button", {name: "Open in device browser"}).click();
+  await page.getByText("Opened in your device browser.", {exact: false}).waitFor();
+  openedUrls.push(...await page.evaluate(() => window.__opened));
+  assert.equal(openedUrls[0].url, "https://spothero.com/checkout/reservation-42");
+
+  activeWs.send(JSON.stringify({
+    type: "meta",
+    width: 412,
+    height: 680,
+    url: "https://accounts.google.com/signin",
+    canBack: false,
+    canForward: true,
+    tabs: [
+      {id: "tab-1", title: "SpotHero Checkout", url: "https://spothero.com/checkout/reservation-42", primary: true, active: false},
+      {id: "tab-2", title: "Google Sign-In", url: "https://accounts.google.com/signin", primary: false, active: true},
+    ],
+  }));
+  await page.getByRole("button", {name: "Forward", exact: true}).click();
+  await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "nav" && e.action === "forward")));
+  await page.locator("#mobile-tabs").getByText("2").waitFor();
+  await page.locator("#mobile-tabs").click();
+  await page.getByRole("heading", {name: "Open tabs"}).waitFor();
+  await page.locator("#mobile-tab-close-sheet").click();
+  await page.locator("#mobile-tabs").click();
+  await page.getByRole("button", {name: "Close tab Google Sign-In"}).click();
+  await page.getByRole("button", {name: /SpotHero Checkout/}).click();
+  await t.waitFor(() => {
+    assert.ok(wsEvents.some(e => e.type === "tab" && e.action === "close" && e.id === "tab-2"));
+    assert.ok(wsEvents.some(e => e.type === "tab" && e.action === "switch" && e.id === "tab-1"));
+  });
+
+  // Error message and unexpected socket close surface cleanly; Reconnect restores stream.
+  activeWs.send(JSON.stringify({type: "error", message: "Viewport busy"}));
+  await page.getByText("Viewport busy").waitFor();
+  await activeWs.close();
+  await page.locator("#mobile-url").getByText("Disconnected", {exact: false}).waitFor();
+
+  // Reconnect renews and reconnects mobile WS; Desktop toggle switches to Selkies and back.
+  await page.getByRole("button", {name: "Reconnect"}).click();
+  await t.waitFor(() => assert.equal(wsCount, 2));
+  await page.getByRole("button", {name: "Desktop"}).click();
+  await page.frameLocator("#desktop").getByText("Remote browser").waitFor();
+  assert.equal(state.desktopLoads, 1);
+  assert.equal(await page.locator("#mobile-stage").isVisible(), false);
+  await page.getByRole("button", {name: "Mobile"}).click();
+  await page.locator("#mobile-canvas").waitFor({state: "visible"});
+  assert.equal(wsCount, 3);
+  await page.getByRole("button", {name: "Done signing in"}).click();
+  await page.getByRole("heading", {name: "Control handed back · No validated check"}).waitFor();
+  assert.equal(await page.locator("#mobile-stage").isVisible(), false);
+});

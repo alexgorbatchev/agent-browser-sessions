@@ -286,7 +286,7 @@ pub fn watch_credential(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, WATCH_COOKIE)
 }
 
-fn credential(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn credential(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, COOKIE)
 }
 
@@ -356,6 +356,7 @@ pub async fn viewer(State(st): State<Shared>, request: Request) -> Result<Respon
             event.actor(&lease.user, true);
         }
         let browser = session.browser.as_ref().ok_or_else(fail)?;
+        browser.ensure_desktop_viewport().await;
         if lease.desktop.is_none() {
             lease.desktop = Some(Desktop::start(&browser.display, id)?);
         }

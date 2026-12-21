@@ -27,6 +27,8 @@ if "--remote-debugging-port=0" in sys.argv:
 url = "about:blank"
 loader = 0
 polls = 0
+tabs = [{"targetId": "tab", "type": "page", "url": "about:blank", "title": "Orders"}]
+viewport_override = False
 
 
 def script(expression):
@@ -37,6 +39,19 @@ def script(expression):
         if "circular" in expression:
             return {"__abs_err": "unserializable"}
         return {"__abs_ok": True, "value": {"count": 2}}
+    if "opt.selected = chosen" in expression:
+        return True
+    if "const activeIn = root =>" in expression:
+        return {
+            "kind": "input",
+            "inputType": "email",
+            "inputMode": "email",
+            "autocomplete": "email",
+            "label": "Email",
+            "placeholder": "you@example.org",
+            "isPassword": False,
+            "isMultiline": False,
+        }
     body, args = expression.rsplit("}).apply(null, ", 1)
     args = json.loads(args[:-1])
     if "const visible = e =>" in body:
@@ -77,30 +92,64 @@ def send(message):
 
 
 def handle(request):
-    global url, loader, polls
+    global url, loader, polls, viewport_override
     method, params = request["method"], request["params"]
     if method == "Target.getTargets":
-        return {"targetInfos": [{"targetId": "tab", "type": "page"}]}
+        return {"targetInfos": list(tabs)}
+    if method == "Target.setDiscoverTargets":
+        return {}
     if method == "Target.attachToTarget":
-        assert params == {"targetId": "tab", "flatten": True}
-        return {"sessionId": "attached"}
-    assert request["sessionId"] == "attached"
+        tid = params["targetId"]
+        return {"sessionId": "attached" if tid == "tab" else "attached-" + tid}
+    if method in ("Target.detachFromTarget", "Target.activateTarget"):
+        return {}
+    if method == "Target.closeTarget":
+        tid = params["targetId"]
+        tabs[:] = [t for t in tabs if t["targetId"] != tid]
+        send({"method": "Target.targetDestroyed", "params": {"targetId": tid}})
+        return {"success": True}
+    session_id = request["sessionId"]
+    assert session_id.startswith("attached")
     if method == "Page.navigate":
         url = params["url"]
+        tabs[0]["url"] = url
         loader += 1
         polls = 0
-        send({"sessionId": "attached", "method": "Page.lifecycleEvent",
+        send({"sessionId": session_id, "method": "Page.lifecycleEvent",
               "params": {"name": "DOMContentLoaded", "loaderId": str(loader)}})
         return {"loaderId": str(loader)}
+    if method == "Page.getNavigationHistory":
+        return {"currentIndex": 1, "entries": [{"id": 1, "url": "https://example.org/"}, {"id": 2, "url": url}]}
+    if method in ("Page.navigateToHistoryEntry", "Page.reload"):
+        send({"sessionId": session_id, "method": "Page.frameNavigated",
+              "params": {"frame": {"id": "main", "url": url}}})
+        return {}
+    if method == "Emulation.setDeviceMetricsOverride":
+        viewport_override = True
+        return {}
+    if method == "Emulation.clearDeviceMetricsOverride":
+        viewport_override = False
+        return {}
+    if method == "Page.startScreencast":
+        send({"sessionId": session_id, "method": "Page.screencastFrame",
+              "params": {"data": base64.b64encode(b"\xff\xd8\xff\xd9").decode(), "sessionId": 1}})
+        return {}
+    if method in ("Page.stopScreencast", "Page.screencastFrameAck"):
+        return {}
     if method == "Runtime.evaluate":
         val = script(params["expression"])
         if isinstance(val, dict) and "__exception__" in val:
             return {"exceptionDetails": {"exception": {"description": val["__exception__"]}}}
         return {"result": {"value": val}}
     if method == "Page.captureScreenshot":
+        assert not viewport_override, "mobile viewport override leaked into desktop capture"
         return {"data": FRAME}
     if method in ("Page.enable", "Page.setLifecycleEventsEnabled", "Input.dispatchMouseEvent",
                   "Input.dispatchKeyEvent", "Input.insertText"):
+        if method == "Input.insertText" and params.get("text") == "__open_popup__":
+            popup = {"targetId": "popup-1", "type": "page", "url": "https://pay.example.org/3ds", "title": "3DS"}
+            tabs.append(popup)
+            send({"method": "Target.targetCreated", "params": {"targetInfo": popup}})
         return {}
     raise AssertionError(method)
 

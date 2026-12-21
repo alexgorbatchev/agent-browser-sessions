@@ -101,6 +101,12 @@ impl Operation {
             ("/watch/{id}/ticket", &Method::POST) => {
                 ("watch", "Request read-only viewer access", "access", true)
             }
+            ("/desktop/{id}/mobile", &Method::GET) => (
+                "private_viewer",
+                "Connect to mobile viewer",
+                "access",
+                false,
+            ),
             ("/desktop/{id}/{*asset}", &Method::GET) => (
                 "private_viewer",
                 "Connect to private viewer",
@@ -203,7 +209,10 @@ pub async fn record(State(st): State<Shared>, mut request: Request, next: Next) 
     let Some(op) = Operation::route(matched, method) else {
         return next.run(request).await;
     };
-    if op.code.ends_with("_viewer") && !request.uri().path().ends_with("/api/websockets") {
+    if op.code.ends_with("_viewer")
+        && !request.uri().path().ends_with("/api/websockets")
+        && !request.uri().path().ends_with("/mobile")
+    {
         return next.run(request).await;
     }
     let session_id = request

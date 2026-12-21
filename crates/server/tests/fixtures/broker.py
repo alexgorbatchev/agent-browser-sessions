@@ -46,6 +46,53 @@ def viewer_socket(addr, path, cookie_name, ticket):
         yield stream
 
 
+def ws_send_text(conn, text):
+    payload = text.encode()
+    mask = secrets.token_bytes(4)
+    header = bytearray([0x81])
+    length = len(payload)
+    if length < 126:
+        header.append(0x80 | length)
+    else:
+        header.append(0x80 | 126)
+        header.extend(length.to_bytes(2, "big"))
+    header.extend(mask)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    conn.sendall(bytes(header) + masked)
+
+
+def ws_recv(stream):
+    head = stream.read(2)
+    if len(head) < 2:
+        return None, b""
+    opcode = head[0] & 0x0f
+    length = head[1] & 0x7f
+    if length == 126:
+        length = int.from_bytes(stream.read(2), "big")
+    elif length == 127:
+        length = int.from_bytes(stream.read(8), "big")
+    data = stream.read(length)
+    return opcode, data
+
+
+@contextmanager
+def mobile_socket(addr, lease):
+    host, port = addr.split(":")
+    nonce = base64.b64encode(secrets.token_bytes(16)).decode()
+    with socket.create_connection((host, int(port)), timeout=5) as conn, conn.makefile("rb") as stream:
+        conn.sendall((
+            f"GET /desktop/orders/mobile HTTP/1.1\r\nHost: {addr}\r\n"
+            "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+            f"Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n"
+            f"Cookie: sessions_desktop={lease}\r\n\r\n"
+        ).encode())
+        assert stream.readline().startswith(b"HTTP/1.1 101")
+        while (line := stream.readline()) and line != b"\r\n":
+            pass
+        assert line == b"\r\n"
+        yield conn, stream
+
+
 def desktop_socket(addr, lease):
     return viewer_socket(addr, "/desktop/orders/api/websockets", "sessions_desktop", lease)
 
@@ -226,7 +273,11 @@ def run(tmp):
         assert initial["offline"]["last_accessed"] is None
         assert initial["orders"]["last_refreshed"] is None
         assert request("/api/sessions/orders/programmatic", {"enabled": False}, method="PUT")["programmatic"] is False
+        assert request("/api/sessions/orders/programmatic", {"enabled": False}, method="PUT")["programmatic"] is False
+        assert request("/api/sessions/orders/programmatic", {"enabled": True}, method="PUT")["programmatic"] is True
+        assert request("/api/sessions/orders/programmatic", {"enabled": False}, method="PUT")["programmatic"] is False
         lease_receipt = session("/acquire", {}, READER)
+        request("/api/sessions/orders/programmatic", {"enabled": True}, method="PUT", status=409)
         lease = lease_receipt["lease_id"]
         view_token = lease_receipt["view_token"]
         assert lease_receipt["frame_url"] == ORIGIN + "/api/sessions/orders/frame"
@@ -236,8 +287,22 @@ def run(tmp):
         request("/api/sessions/second/frame", token=view_token, status=401)
         click = {"kind": "click", "x": 20, "y": 20}
         session("/visual", click, READER, lease, status=403)
+        session("/visual", {"kind": "screenshot"}, ADMIN, lease, status=409)
         session("/programmatic", {"kind": "snapshot"}, READER, lease, status=400)
         session("/visual", {"kind": "screenshot"}, PROVISIONER, lease, status=404)
+        second_lease = request("/api/sessions/second/acquire", {})["lease_id"]
+        request("/api/sessions/second/visual", {"kind": "click", "x": 1280, "y": 0}, lease=second_lease, status=400)
+        request("/api/sessions/second/programmatic", {"kind": "click", "reference": "bad"}, lease=second_lease, status=400)
+        request("/api/sessions/second/programmatic", {"kind": "hover", "reference": "bad"}, lease=second_lease, status=400)
+        request("/api/sessions/second/programmatic", {"kind": "scroll_into_view", "reference": "bad"}, lease=second_lease, status=400)
+        request("/api/sessions/second/programmatic", {"kind": "fill", "reference": "bad", "text": "x"}, lease=second_lease, status=400)
+        request("/api/sessions/second/programmatic", {"kind": "scroll", "direction": "down", "amount": 0}, lease=second_lease, status=400)
+        request("/api/sessions/second/programmatic", {"kind": "press", "key": "--bad"}, lease=second_lease, status=400)
+        request("/api/sessions/second/abandon", {}, lease=second_lease, status=400)
+        request("/api/sessions/second/release", {}, lease=second_lease)
+        session("/visual", {"kind": "scroll", "x": 10, "y": 10, "direction": "down"}, READER, lease, status=403)
+        session("/visual", {"kind": "key", "key": "enter"}, READER, lease, status=403)
+        session("/visual", {"kind": "type", "text": "x"}, READER, lease, status=403)
         session("/acquire", {}, EDITOR, status=409)
         session("/acquire", {"force": True}, EDITOR, status=409)
         reclaimed = session("/acquire", {"force": True}, READER)
@@ -314,10 +379,66 @@ def run(tmp):
         session("/programmatic", {"kind": "snapshot"}, EDITOR, lease, status=409)
         assert session("")["status"] == "private"
         session("/visual", {"kind": "screenshot"}, ADMIN, human, status=423)
+        session("/programmatic", {"kind": "snapshot"}, ADMIN, human, status=423)
         request("/desktop/orders/", status=404)
         request("/desktop/orders/", token=EDITOR, desktop_cookie=lease, status=404)
         request("/desktop/healthy/", desktop_cookie=human, status=404)
         request("/desktop/orders/api/tokens", desktop_cookie=human, status=404)
+        request("/desktop/orders/mobile", status=404)
+        request("/desktop/orders/mobile", desktop_cookie=human, status=404)
+        with mobile_socket(env["SESSIONS_BIND"], human) as (mconn, mstream):
+            op, data = ws_recv(mstream)
+            assert op == 1 and json.loads(data)["type"] == "meta"
+            ws_send_text(mconn, json.dumps({"type": "resize", "width": 412, "height": 740, "dpr": 2}))
+            got_frame = False
+            got_meta = False
+            for _ in range(4):
+                op, data = ws_recv(mstream)
+                if op == 2:
+                    assert data == b"\xff\xd8\xff\xd9"
+                    got_frame = True
+                elif op == 1 and json.loads(data)["type"] == "meta":
+                    assert json.loads(data)["width"] == 412
+                    got_meta = True
+                if got_frame and got_meta:
+                    break
+            assert got_frame and got_meta
+            ws_send_text(mconn, json.dumps({"type": "tap", "x": 100, "y": 150}))
+            op, data = ws_recv(mstream)
+            assert op == 1 and json.loads(data)["type"] == "focus" and json.loads(data)["kind"] == "input"
+            ws_send_text(mconn, json.dumps({"type": "scroll", "x": 100, "y": 150, "dx": 0, "dy": 120}))
+            ws_send_text(mconn, json.dumps({"type": "text", "text": "hello"}))
+            ws_send_text(mconn, json.dumps({"type": "key", "key": "Tab", "shift": False}))
+            op, data = ws_recv(mstream)
+            assert op == 1 and json.loads(data)["type"] == "focus"
+            ws_send_text(mconn, json.dumps({"type": "select", "indices": [0]}))
+            ws_send_text(mconn, json.dumps({"type": "nav", "action": "reload"}))
+            op, data = ws_recv(mstream)
+            assert op == 1 and json.loads(data)["type"] == "meta"
+            ws_send_text(mconn, json.dumps({"type": "text", "text": "__open_popup__"}))
+            popup_seen = False
+            for _ in range(5):
+                op, data = ws_recv(mstream)
+                if op == 1:
+                    msg = json.loads(data)
+                    if msg["type"] == "meta" and len(msg["tabs"]) == 2:
+                        assert any(t["id"] == "popup-1" and t["active"] for t in msg["tabs"])
+                        popup_seen = True
+                        break
+            assert popup_seen
+            ws_send_text(mconn, json.dumps({"type": "tab", "action": "switch", "id": "tab"}))
+            ws_send_text(mconn, json.dumps({"type": "tab", "action": "close", "id": "popup-1"}))
+            closed_seen = False
+            for _ in range(6):
+                op, data = ws_recv(mstream)
+                if op == 1:
+                    msg = json.loads(data)
+                    if msg["type"] == "meta" and len(msg["tabs"]) == 1:
+                        closed_seen = True
+                        break
+            assert closed_seen
+            # Switching directly to the desktop viewer while mobile is active restores 1280x800.
+            assert request("/desktop/orders/", desktop_cookie=human) == b"Private viewer"
         session("/watch", status=423)
         session("/thumbnail", lease=human, status=423)
         session("/watch", lease=human)

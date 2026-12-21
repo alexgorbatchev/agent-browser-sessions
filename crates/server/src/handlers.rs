@@ -338,6 +338,7 @@ async fn claim(
     }
     let selector = s.profile.ready_selector.clone();
     let browser = s.open(&st.dir, st.proxy).await?;
+    browser.ensure_desktop_viewport().await;
     if !human {
         // An agent may take a browser that a redirect left elsewhere and navigate
         // it back; its actions stay confined to the profile's origin.
@@ -384,6 +385,7 @@ pub async fn release(
         let url = s.profile.check_url().to_owned();
         let sel = s.profile.ready_selector.clone();
         let b = s.browser.as_ref().ok_or_else(fail)?;
+        b.ensure_desktop_viewport().await;
         // Operator relinquishes private mode explicitly. Always re-open the configured
         // starting page before restoring observers or agent access. Without a
         // configured selector the operator's word is the only sign-in signal.
@@ -441,6 +443,9 @@ pub async fn abandon(
     s.record.needs_sign_in = true;
     s.stop_watchers(true).await;
     s.invalidate_thumb();
+    if let Some(browser) = s.browser.as_ref() {
+        browser.ensure_desktop_viewport().await;
+    }
     st.save(&s).await?;
     s.lease = None;
     Ok(Json(s.view()))
@@ -778,6 +783,7 @@ pub async fn visual_action(
     }
     let selector = session.profile.ready_selector.clone();
     let browser = session.browser.as_ref().ok_or_else(fail)?;
+    browser.ensure_desktop_viewport().await;
     if !browser.single_tab().await? {
         return Err(bad("visual control requires a single browser tab"));
     }

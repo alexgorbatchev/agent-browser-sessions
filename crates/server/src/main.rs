@@ -6,6 +6,7 @@ mod devtools;
 mod egress;
 mod gateway;
 mod handlers;
+mod mobile;
 mod programmatic;
 mod scheduler;
 mod session;
@@ -85,6 +86,7 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
             HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
         ))
         .route("/desktop/{id}/", get(desktop::viewer))
+        .route("/desktop/{id}/mobile", get(mobile::viewer))
         .route("/desktop/{id}/{*asset}", get(desktop::viewer))
         .route("/watch/{id}/", get(desktop::watch_viewer))
         .route("/watch/{id}/{*asset}", get(desktop::watch_viewer))

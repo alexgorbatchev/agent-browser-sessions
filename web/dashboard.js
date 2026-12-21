@@ -190,12 +190,46 @@ function displayFrame(container, snapshot, alt) {
 const narrowViewer = matchMedia("(max-width: 42rem)");
 let fitDesktop = true;
 let panDesktop = false;
+let preferMobile = false;
+let mobileSocket = null;
+let mobileSessionId = null;
+let mobileResizeTimer = 0;
+let mobileLastSize = "";
+let mobileLastSent = "";
+let mobileCurrentUrl = "";
+let mobileTabs = [];
+let mobileSelectState = null;
+let mobileGesture = null;
+let mobileScrollRaf = 0;
+let mobilePendingScroll = {x: 0, y: 0, dx: 0, dy: 0};
+let mobileMomentumRaf = 0;
+let mobileRippleTimer = 0;
+let mobileRenderSeq = 0;
+let mobileLastTouchEnd = 0;
+let mobileFullscreen = false;
+let mobileCanBack = false;
+let mobileBackSentinel = false;
+
+function mobileActive() {
+  return !!control && preferMobile;
+}
 
 function sizeDesktop() {
   const stage = $("stage");
-  const narrow = narrowViewer.matches && !$("desktop").hidden;
+  const inMobile = mobileActive();
+  const desktopVisible = !$("desktop").hidden;
+  const narrow = narrowViewer.matches && desktopVisible && !inMobile;
   const native = narrow && !fitDesktop;
   const pan = native && (!control || panDesktop);
+  const showToggle = !!control && (narrowViewer.matches || inMobile);
+  $("view-mode").hidden = !showToggle;
+  $("view-mode-label").textContent = inMobile ? "Desktop" : "Mobile";
+  $("view-mode").title = inMobile
+    ? "Switch to the full desktop viewer"
+    : "Switch to the phone-friendly mobile viewport";
+  $("view-mode-ico").setAttribute("d", inMobile
+    ? "M2.5 3.5h11v8h-11zM5.5 13.5h5"
+    : "M5 2h6a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM7.2 11.8h1.6");
   $("fit").hidden = !narrow;
   $("fit").textContent = fitDesktop ? "Full size" : "Fit";
   $("fit").title = fitDesktop ? "Show the desktop at full size" : "Fit the entire desktop in the viewport";
@@ -212,6 +246,303 @@ function hideDesktop() {
   $("desktop").removeAttribute("src");
   panDesktop = false;
   sizeDesktop();
+}
+
+function sendMobile(payload) {
+  if (mobileSocket && mobileSocket.readyState === WebSocket.OPEN) {
+    mobileSocket.send(JSON.stringify(payload));
+  }
+}
+
+function resetMobileInput(clearFocus = false) {
+  mobileLastSent = "";
+  const input = $("mobile-text-input");
+  input.value = "";
+  if (clearFocus) {
+    $("mobile-input-bar").dataset.focused = "false";
+    input.type = "text";
+    input.inputMode = "";
+    input.autocomplete = "off";
+    input.placeholder = "Tap a field or type here…";
+  }
+}
+
+function formatMobileUrl(raw) {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    const path = parsed.pathname === "/" ? "" : parsed.pathname;
+    return parsed.hostname + path;
+  } catch { return raw; }
+}
+
+function isExternalHttps(raw) {
+  try { return new URL(raw).protocol === "https:"; } catch { return false; }
+}
+
+function updateMobileMeta(msg) {
+  mobileCanBack = !!msg.canBack;
+  $("mobile-back").disabled = !mobileCanBack;
+  $("mobile-forward").disabled = !msg.canForward;
+  if (mobileActive() && mobileCanBack && !mobileBackSentinel) {
+    mobileBackSentinel = true;
+    history.pushState({mobileNav: true}, "");
+  }
+  mobileCurrentUrl = msg.url || "";
+  const urlText = formatMobileUrl(mobileCurrentUrl);
+  $("mobile-url").textContent = urlText || "Loading…";
+  $("mobile-url").title = mobileCurrentUrl;
+  $("mobile-open-external").hidden = !isExternalHttps(mobileCurrentUrl);
+  mobileTabs = Array.isArray(msg.tabs) ? msg.tabs : [];
+  $("mobile-tabs").hidden = mobileTabs.length <= 1;
+  $("mobile-tabs").textContent = String(mobileTabs.length);
+  if ($("mobile-tab-sheet").open) renderTabSheet();
+}
+
+function renderSelectSheet(info) {
+  mobileSelectState = {
+    multiple: !!info.multiple,
+    selected: new Set(info.options.filter(o => o.selected).map(o => o.index)),
+  };
+  $("mobile-select-title").textContent = info.label || "Select an option";
+  const list = $("mobile-select-list");
+  list.replaceChildren();
+  let lastGroup = null;
+  for (const opt of info.options) {
+    if (opt.group && opt.group !== lastGroup) {
+      const heading = document.createElement("div");
+      heading.className = "mobile-sheet-group";
+      heading.textContent = opt.group;
+      list.append(heading);
+      lastGroup = opt.group;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mobile-option";
+    btn.role = "option";
+    btn.disabled = !!opt.disabled;
+    btn.setAttribute("aria-selected", String(mobileSelectState.selected.has(opt.index)));
+    btn.textContent = opt.label;
+    btn.onclick = () => {
+      if (mobileSelectState.multiple) {
+        if (mobileSelectState.selected.has(opt.index)) mobileSelectState.selected.delete(opt.index);
+        else mobileSelectState.selected.add(opt.index);
+        btn.setAttribute("aria-selected", String(mobileSelectState.selected.has(opt.index)));
+        return;
+      }
+      sendMobile({type: "select", indices: [opt.index]});
+      $("mobile-select-sheet").close();
+    };
+    list.append(btn);
+  }
+  if (!$("mobile-select-sheet").open) $("mobile-select-sheet").showModal();
+}
+
+function renderTabSheet() {
+  const list = $("mobile-tab-list");
+  list.replaceChildren();
+  for (const tab of mobileTabs) {
+    const row = document.createElement("div");
+    row.className = "mobile-tab-item";
+    const selectBtn = document.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "mobile-tab-row";
+    selectBtn.dataset.active = String(!!tab.active);
+    const title = document.createElement("strong");
+    title.textContent = tab.title || formatMobileUrl(tab.url) || "Tab";
+    const sub = document.createElement("span");
+    sub.textContent = formatMobileUrl(tab.url) || tab.url;
+    selectBtn.append(title, sub);
+    selectBtn.onclick = () => {
+      sendMobile({type: "tab", action: "switch", id: tab.id});
+      $("mobile-tab-sheet").close();
+    };
+    row.append(selectBtn);
+    if (!tab.primary) {
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "tool mobile-tab-close";
+      closeBtn.setAttribute("aria-label", "Close tab " + title.textContent);
+      closeBtn.textContent = "×";
+      closeBtn.onclick = () => sendMobile({type: "tab", action: "close", id: tab.id});
+      row.append(closeBtn);
+    }
+    list.append(row);
+  }
+}
+
+function setMobileFullscreen(on) {
+  mobileFullscreen = !!on;
+  $("detail").classList.toggle("mobile-fullscreen", mobileFullscreen);
+  $("detail").classList.remove("mobile-fs-input-open");
+  $("mobile-fs-controls").hidden = !mobileFullscreen;
+  if (mobileFullscreen) {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+  } else if (document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+  sendMobileResize(true);
+}
+
+function applyMobileFocus(msg) {
+  if (msg.kind === "select") {
+    clearTimeout(mobileRippleTimer);
+    $("mobile-ripple").classList.remove("active");
+    renderSelectSheet(msg);
+    return;
+  }
+  if (msg.kind === "input") {
+    const input = $("mobile-text-input");
+    resetMobileInput(false);
+    input.type = msg.inputType || "text";
+    input.inputMode = msg.inputMode || "";
+    input.autocomplete = msg.autocomplete || (msg.isPassword ? "current-password" : "off");
+    const target = msg.label || msg.placeholder || "Type here";
+    input.placeholder = target + "…";
+    $("mobile-input-bar").dataset.focused = "true";
+    if (mobileFullscreen) $("detail").classList.add("mobile-fs-input-open");
+    return;
+  }
+  if (msg.kind === "iframe") {
+    const input = $("mobile-text-input");
+    resetMobileInput(false);
+    input.type = "text";
+    input.inputMode = "";
+    input.autocomplete = "off";
+    input.placeholder = (msg.label || "Embedded field") + "…";
+    $("mobile-input-bar").dataset.focused = "true";
+    if (mobileFullscreen) $("detail").classList.add("mobile-fs-input-open");
+    return;
+  }
+  resetMobileInput(true);
+  if (mobileFullscreen) $("detail").classList.remove("mobile-fs-input-open");
+}
+
+async function drawMobileFrame(blob) {
+  const seq = ++mobileRenderSeq;
+  const canvas = $("mobile-canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  try {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      if (seq !== mobileRenderSeq || $("mobile-stage").hidden) return;
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+      }
+      ctx.drawImage(bitmap, 0, 0);
+    } finally { bitmap.close(); }
+  } catch { /* Ignore corrupt or canceled frames during reconnect. */ }
+}
+
+function sendMobileResize(immediate = false) {
+  clearTimeout(mobileResizeTimer);
+  const run = () => {
+    const stage = $("mobile-stage");
+    if (stage.hidden || !mobileSocket || mobileSocket.readyState !== WebSocket.OPEN) return;
+    const width = Math.max(280, Math.min(1280, Math.round(stage.clientWidth)));
+    const height = Math.max(240, Math.min(800, Math.round(stage.clientHeight)));
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const key = width + "x" + height + "@" + dpr;
+    if (!immediate && key === mobileLastSize) return;
+    mobileLastSize = key;
+    sendMobile({type: "resize", width, height, dpr});
+  };
+  if (immediate) run();
+  else mobileResizeTimer = setTimeout(run, 100);
+}
+
+const mobileStageObserver = new ResizeObserver(() => {
+  if (mobileActive()) sendMobileResize(false);
+});
+mobileStageObserver.observe($("mobile-stage"));
+
+function stopMobileScrollLoops() {
+  cancelAnimationFrame(mobileScrollRaf);
+  cancelAnimationFrame(mobileMomentumRaf);
+  mobileScrollRaf = 0;
+  mobileMomentumRaf = 0;
+}
+
+function closeMobile() {
+  clearTimeout(mobileResizeTimer);
+  clearTimeout(mobileRippleTimer);
+  stopMobileScrollLoops();
+  if (mobileFullscreen) setMobileFullscreen(false);
+  mobileCanBack = false;
+  mobileBackSentinel = false;
+  mobileGesture = null;
+  mobileLastSize = "";
+  mobileCurrentUrl = "";
+  mobileTabs = [];
+  mobileSessionId = null;
+  if (mobileSocket) {
+    const sock = mobileSocket;
+    mobileSocket = null;
+    sock.onopen = sock.onmessage = sock.onclose = sock.onerror = null;
+    if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) sock.close();
+  }
+  $("mobile-bar").hidden = true;
+  $("mobile-stage").hidden = true;
+  $("mobile-input-bar").hidden = true;
+  $("mobile-tabs").hidden = true;
+  $("mobile-open-external").hidden = true;
+  resetMobileInput(true);
+  if ($("mobile-select-sheet").open) $("mobile-select-sheet").close();
+  if ($("mobile-tab-sheet").open) $("mobile-tab-sheet").close();
+  sizeDesktop();
+}
+
+function openMobile(id, force = false) {
+  if (!force && mobileSessionId === id && mobileSocket &&
+      (mobileSocket.readyState === WebSocket.OPEN || mobileSocket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  closeMobile();
+  hideDesktop();
+  mobileSessionId = id;
+  $("mobile-bar").hidden = false;
+  $("mobile-stage").hidden = false;
+  $("mobile-input-bar").hidden = false;
+  $("mobile-url").textContent = "Connecting…";
+  sizeDesktop();
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const socket = new WebSocket(proto + location.host + "/desktop/" + encodeURIComponent(id) + "/mobile");
+  socket.binaryType = "blob";
+  mobileSocket = socket;
+  socket.onopen = () => {
+    if (mobileSocket !== socket) return;
+    sendMobileResize(true);
+  };
+  socket.onmessage = event => {
+    if (mobileSocket !== socket) return;
+    if (event.data instanceof Blob) {
+      void drawMobileFrame(event.data);
+      return;
+    }
+    if (typeof event.data !== "string") return;
+    let msg;
+    try { msg = JSON.parse(event.data); } catch { return; }
+    if (msg.type === "meta") updateMobileMeta(msg);
+    else if (msg.type === "focus") applyMobileFocus(msg);
+    else if (msg.type === "error" && msg.message) message("notice", msg.message);
+  };
+  socket.onclose = () => {
+    if (mobileSocket !== socket) return;
+    mobileSocket = null;
+    if (mobileActive()) $("mobile-url").textContent = "Disconnected · Tap Reconnect";
+  };
+}
+
+function loadControlViewer(id, force = false) {
+  if (mobileActive()) openMobile(id, force);
+  else {
+    closeMobile();
+    loadDesktop("/desktop/" + encodeURIComponent(id) + "/", force);
+  }
 }
 
 function loadDesktop(url, force = false) {
@@ -239,6 +570,8 @@ function revokeUI() {
     control = null;
     saveTab();
   }
+  preferMobile = false;
+  closeMobile();
   hideDesktop();
 }
 
@@ -284,6 +617,7 @@ function showControl(lease) {
   stopWatch();
   expiredControl = null;
   control = lease;
+  preferMobile = narrowViewer.matches;
   saveTab();
   clearInterval(renewalTimer);
   renewalTimer = setInterval(async () => {
@@ -460,11 +794,13 @@ function detail(session) {
   const hiddenForRole = !session || masked(session.status);
   const streamingWatch = !own && !expired && !hiddenForRole && watch?.id === session?.id;
   if (own) {
-    loadDesktop("/desktop/" + encodeURIComponent(session.id) + "/");
+    loadControlViewer(session.id);
   } else if (expired || hiddenForRole || !canWatch(session)) {
     stopWatch();
+    closeMobile();
     hideDesktop();
   } else if (!streamingWatch) {
+    closeMobile();
     void ensureWatch(session);
   }
   $("details").textContent = own ? "" : session?.controller
@@ -552,11 +888,12 @@ function renderSignIn(session, own, expired) {
   setControlButton(own ? "Done signing in" : "Open sign-in", own);
   $("reconnect").hidden = !own;
   if (own) {
-    loadDesktop("/desktop/" + encodeURIComponent(session.id) + "/");
+    loadControlViewer(session.id);
     setModePill("Private sign-in", "private");
     renderStageEmpty();
     return;
   }
+  closeMobile();
   hideDesktop();
   if (!session) {
     setModePill("Unavailable", "locked");
@@ -768,6 +1105,201 @@ $("sign-out").onclick = disconnect;
 $("detail-sign-out").onclick = disconnect;
 $("status-toggle").onclick = () => setStatusPanel($("status-panel").hidden);
 narrowViewer.addEventListener("change", sizeDesktop);
+$("view-mode").onclick = () => {
+  if (!control) return;
+  preferMobile = !preferMobile;
+  loadControlViewer(control.id, true);
+};
+$("mobile-back").onclick = () => sendMobile({type: "nav", action: "back"});
+$("mobile-forward").onclick = () => sendMobile({type: "nav", action: "forward"});
+$("mobile-reload").onclick = () => sendMobile({type: "nav", action: "reload"});
+$("mobile-tabs").onclick = () => {
+  renderTabSheet();
+  if (!$("mobile-tab-sheet").open) $("mobile-tab-sheet").showModal();
+};
+$("mobile-tab-close-sheet").onclick = () => $("mobile-tab-sheet").close();
+$("mobile-open-external").onclick = () => {
+  if (!isExternalHttps(mobileCurrentUrl)) return;
+  window.open(mobileCurrentUrl, "_blank", "noopener,noreferrer");
+  message("notice", "Opened in your device browser. Logins or checkouts there do not sync back to this session.");
+};
+$("mobile-fullscreen").onclick = () => setMobileFullscreen(true);
+$("mobile-exit-fullscreen").onclick = () => setMobileFullscreen(false);
+$("mobile-fs-keyboard").onclick = () => {
+  const open = $("detail").classList.toggle("mobile-fs-input-open");
+  if (open) $("mobile-text-input").focus();
+  sendMobileResize(true);
+};
+window.addEventListener("popstate", () => {
+  if (!mobileActive() || !mobileBackSentinel) return;
+  mobileBackSentinel = false;
+  if (mobileCanBack) sendMobile({type: "nav", action: "back"});
+});
+$("mobile-select-done").onclick = () => {
+  if (mobileSelectState?.multiple) {
+    sendMobile({type: "select", indices: [...mobileSelectState.selected]});
+  }
+  $("mobile-select-sheet").close();
+};
+
+function canvasPoint(clientX, clientY) {
+  const rect = $("mobile-canvas").getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(rect.width, clientX - rect.left)),
+    y: Math.max(0, Math.min(rect.height, clientY - rect.top)),
+  };
+}
+
+function showRipple(x, y) {
+  const ripple = $("mobile-ripple");
+  ripple.style.left = x + "px";
+  ripple.style.top = y + "px";
+  ripple.classList.remove("active");
+  void ripple.offsetWidth;
+  ripple.classList.add("active");
+  clearTimeout(mobileRippleTimer);
+  mobileRippleTimer = setTimeout(() => ripple.classList.remove("active"), 160);
+}
+
+function flushMobileScroll() {
+  mobileScrollRaf = 0;
+  const {x, y, dx, dy} = mobilePendingScroll;
+  mobilePendingScroll.dx = 0;
+  mobilePendingScroll.dy = 0;
+  if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+    sendMobile({type: "scroll", x: Math.round(x), y: Math.round(y), dx: Math.round(dx), dy: Math.round(dy)});
+  }
+}
+
+function queueMobileScroll(x, y, dx, dy) {
+  mobilePendingScroll.x = x;
+  mobilePendingScroll.y = y;
+  mobilePendingScroll.dx += dx;
+  mobilePendingScroll.dy += dy;
+  if (!mobileScrollRaf) mobileScrollRaf = requestAnimationFrame(flushMobileScroll);
+}
+
+function startMobileMomentum(x, y, vx, vy) {
+  let dx = vx * 16;
+  let dy = vy * 16;
+  const step = () => {
+    dx *= 0.9;
+    dy *= 0.9;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) {
+      mobileMomentumRaf = 0;
+      return;
+    }
+    sendMobile({type: "scroll", x: Math.round(x), y: Math.round(y), dx: Math.round(dx), dy: Math.round(dy)});
+    mobileMomentumRaf = requestAnimationFrame(step);
+  };
+  if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) mobileMomentumRaf = requestAnimationFrame(step);
+}
+
+function sendTapAt(x, y) {
+  showRipple(x, y);
+  resetMobileInput(false);
+  sendMobile({type: "tap", x: Math.round(x), y: Math.round(y)});
+}
+
+const mobileCanvas = $("mobile-canvas");
+mobileCanvas.addEventListener("touchstart", event => {
+  if (event.touches.length !== 1) {
+    mobileGesture = null;
+    return;
+  }
+  stopMobileScrollLoops();
+  const touch = event.touches[0];
+  const pt = canvasPoint(touch.clientX, touch.clientY);
+  mobileGesture = {
+    startX: pt.x, startY: pt.y, lastX: pt.x, lastY: pt.y,
+    startTime: event.timeStamp, lastTime: event.timeStamp,
+    vx: 0, vy: 0, scrolling: false,
+  };
+}, {passive: true});
+mobileCanvas.addEventListener("touchmove", event => {
+  if (!mobileGesture || event.touches.length !== 1) return;
+  const touch = event.touches[0];
+  const pt = canvasPoint(touch.clientX, touch.clientY);
+  const totalDist = Math.hypot(pt.x - mobileGesture.startX, pt.y - mobileGesture.startY);
+  if (!mobileGesture.scrolling && totalDist >= 8) mobileGesture.scrolling = true;
+  if (!mobileGesture.scrolling) return;
+  event.preventDefault();
+  const dx = mobileGesture.lastX - pt.x;
+  const dy = mobileGesture.lastY - pt.y;
+  const dt = Math.max(4, event.timeStamp - mobileGesture.lastTime);
+  mobileGesture.vx = mobileGesture.vx * 0.4 + (dx / dt) * 0.6;
+  mobileGesture.vy = mobileGesture.vy * 0.4 + (dy / dt) * 0.6;
+  mobileGesture.lastX = pt.x;
+  mobileGesture.lastY = pt.y;
+  mobileGesture.lastTime = event.timeStamp;
+  queueMobileScroll(mobileGesture.startX, mobileGesture.startY, dx, dy);
+}, {passive: false});
+mobileCanvas.addEventListener("touchend", event => {
+  if (!mobileGesture) return;
+  const g = mobileGesture;
+  mobileGesture = null;
+  mobileLastTouchEnd = Date.now();
+  if (g.scrolling) {
+    if (mobileScrollRaf) {
+      cancelAnimationFrame(mobileScrollRaf);
+      flushMobileScroll();
+    }
+    startMobileMomentum(g.startX, g.startY, g.vx, g.vy);
+  } else if (event.timeStamp - g.startTime < 500) {
+    event.preventDefault();
+    sendTapAt(g.lastX, g.lastY);
+  }
+}, {passive: false});
+mobileCanvas.addEventListener("touchcancel", () => { mobileGesture = null; });
+mobileCanvas.addEventListener("click", event => {
+  if (Date.now() - mobileLastTouchEnd < 400) return;
+  const pt = canvasPoint(event.clientX, event.clientY);
+  sendTapAt(pt.x, pt.y);
+});
+mobileCanvas.addEventListener("wheel", event => {
+  event.preventDefault();
+  const pt = canvasPoint(event.clientX, event.clientY);
+  sendMobile({type: "scroll", x: Math.round(pt.x), y: Math.round(pt.y), dx: Math.round(event.deltaX), dy: Math.round(event.deltaY)});
+}, {passive: false});
+
+$("mobile-text-input").addEventListener("input", event => {
+  const next = event.currentTarget.value;
+  let prefix = 0;
+  const limit = Math.min(mobileLastSent.length, next.length);
+  while (prefix < limit && mobileLastSent[prefix] === next[prefix]) prefix++;
+  const deletions = mobileLastSent.length - prefix;
+  for (let i = 0; i < deletions; i++) sendMobile({type: "key", key: "Backspace"});
+  const added = next.slice(prefix);
+  if (added) sendMobile({type: "text", text: added});
+  mobileLastSent = next;
+});
+$("mobile-text-input").addEventListener("keydown", event => {
+  if (event.key === "Backspace" && !event.currentTarget.value) {
+    event.preventDefault();
+    sendMobile({type: "key", key: "Backspace"});
+  }
+});
+$("mobile-input-bar").addEventListener("submit", event => {
+  event.preventDefault();
+  sendMobile({type: "key", key: "Enter"});
+  resetMobileInput(false);
+});
+$("mobile-prev-field").onclick = () => {
+  resetMobileInput(false);
+  sendMobile({type: "key", key: "Tab", shift: true});
+};
+$("mobile-next-field").onclick = () => {
+  resetMobileInput(false);
+  sendMobile({type: "key", key: "Tab", shift: false});
+};
+$("mobile-backspace").onclick = () => {
+  const input = $("mobile-text-input");
+  if (input.value) {
+    input.value = input.value.slice(0, -1);
+    mobileLastSent = input.value;
+  }
+  sendMobile({type: "key", key: "Backspace"});
+};
 $("fit").onclick = () => {
   fitDesktop = !fitDesktop;
   panDesktop = false;
@@ -794,7 +1326,7 @@ $("reconnect").onclick = async () => {
     if (lease?.id === id) {
       await request(base(id) + "/renew", {method: "POST", body: {}, lease: lease.key});
       if (stamp === revision && control === lease) {
-        loadDesktop("/desktop/" + encodeURIComponent(id) + "/", true);
+        loadControlViewer(id, true);
       }
     } else {
       const session = sessions.find(s => s.id === id);
@@ -836,6 +1368,7 @@ $("control").onclick = async () => {
     message("notice");
     if (control?.id === id) {
       const lease = control;
+      closeMobile();
       $("desktop").removeAttribute("src");
       await request(base(id) + "/release", {method: "POST", body: {}, lease: lease.key});
       if (control === lease) revokeUI();
@@ -853,7 +1386,7 @@ $("control").onclick = async () => {
     detail(sessions.find(s => s.id === selected()));
   } catch (error) {
     if (control?.id === id && ![401, 403, 409].includes(error.status)) {
-      loadDesktop("/desktop/" + encodeURIComponent(id) + "/", true);
+      loadControlViewer(id, true);
     }
     if (control?.id === id && error.status === 423) {
       message("notice", "The signed-in page is not ready. Finish signing in and check the configured selector.");

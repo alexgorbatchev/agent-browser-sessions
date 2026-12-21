@@ -124,6 +124,7 @@ pub struct Lease {
     pub user: String,
     pub human: bool,
     pub desktop: Option<Desktop>,
+    mobile_generation: watch::Sender<u64>,
     view_token: Option<String>,
     until: Instant,
     max: Instant,
@@ -149,10 +150,16 @@ impl Lease {
             user: user.to_owned(),
             human,
             desktop: None,
+            mobile_generation: watch::channel(0).0,
             view_token,
             until: start + Duration::from_secs(90),
             max,
         }
+    }
+    pub fn claim_mobile(&mut self) -> (u64, watch::Receiver<u64>) {
+        let next = self.mobile_generation.borrow().wrapping_add(1);
+        self.mobile_generation.send_replace(next);
+        (next, self.mobile_generation.subscribe())
     }
     pub fn valid(&self) -> bool {
         Instant::now() < self.until

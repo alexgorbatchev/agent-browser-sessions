@@ -1,7 +1,7 @@
 use crate::{desktop::Display, devtools::DevTools};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     ffi::{OsStr, OsString},
@@ -9,20 +9,92 @@ use std::{
     net::SocketAddr,
     path::Path,
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
     process::{Child, Command},
-    sync::Mutex,
+    sync::broadcast,
     time::{sleep, timeout},
 };
 
+pub const MOBILE_MIN_WIDTH: u32 = 280;
+pub const MOBILE_MAX_WIDTH: u32 = 1280;
+pub const MOBILE_MIN_HEIGHT: u32 = 240;
+pub const MOBILE_MAX_HEIGHT: u32 = 800;
+
 pub struct Browser {
     child: Child,
-    devtools: Mutex<DevTools>,
+    devtools: DevTools,
+    primary_target: String,
     session: String,
+    mobile_override: Arc<AtomicBool>,
     debugger: Option<(SocketAddr, tempfile::TempDir)>,
     pub display: Display,
+}
+
+#[derive(Clone)]
+pub struct MobileBridge {
+    devtools: DevTools,
+    primary_target: String,
+    primary_session: String,
+    mobile_override: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TabInfo {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PageMeta {
+    pub url: String,
+    pub can_back: bool,
+    pub can_forward: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SelectOption {
+    pub index: usize,
+    pub value: String,
+    pub label: String,
+    pub disabled: bool,
+    pub selected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FocusInfo {
+    None,
+    Input {
+        #[serde(rename = "inputType")]
+        input_type: String,
+        #[serde(rename = "inputMode")]
+        input_mode: String,
+        autocomplete: String,
+        label: String,
+        placeholder: String,
+        #[serde(rename = "isPassword")]
+        is_password: bool,
+        #[serde(rename = "isMultiline")]
+        is_multiline: bool,
+    },
+    Select {
+        label: String,
+        multiple: bool,
+        options: Vec<SelectOption>,
+    },
+    Iframe {
+        label: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -256,10 +328,10 @@ impl Browser {
         if programmatic {
             command.arg("--remote-debugging-port=0");
         }
-        let (mut child, mut devtools) = DevTools::launch(command)?;
+        let (mut child, devtools) = DevTools::launch(command)?;
         let started = Instant::now();
         let target = loop {
-            let pages = page_targets(&mut devtools).await?;
+            let pages = page_targets(&devtools).await?;
             if let Some(target) = pages.into_iter().next() {
                 break target;
             }
@@ -277,7 +349,7 @@ impl Browser {
             .call(
                 None,
                 "Target.attachToTarget",
-                json!({"targetId":target,"flatten":true}),
+                json!({"targetId":&target,"flatten":true}),
             )
             .await?;
         let session = attached["sessionId"]
@@ -311,11 +383,39 @@ impl Browser {
         };
         Ok(Self {
             child,
-            devtools: Mutex::new(devtools),
+            devtools,
+            primary_target: target,
             session,
+            mobile_override: Arc::new(AtomicBool::new(false)),
             debugger,
             display,
         })
+    }
+
+    pub fn mobile_bridge(&self) -> MobileBridge {
+        MobileBridge {
+            devtools: self.devtools.clone(),
+            primary_target: self.primary_target.clone(),
+            primary_session: self.session.clone(),
+            mobile_override: self.mobile_override.clone(),
+        }
+    }
+
+    pub async fn ensure_desktop_viewport(&self) {
+        if self.mobile_override.swap(false, Ordering::AcqRel) {
+            let _ = self
+                .devtools
+                .call(Some(&self.session), "Page.stopScreencast", json!({}))
+                .await;
+            let _ = self
+                .devtools
+                .call(
+                    Some(&self.session),
+                    "Emulation.clearDeviceMetricsOverride",
+                    json!({}),
+                )
+                .await;
+        }
     }
 
     pub async fn agent_browser(
@@ -323,6 +423,7 @@ impl Browser {
         lease: &str,
         action: crate::programmatic::Action,
     ) -> Result<Value> {
+        self.ensure_desktop_viewport().await;
         let (debugger, home) = self
             .debugger
             .as_ref()
@@ -336,12 +437,11 @@ impl Browser {
     }
 
     pub async fn single_tab(&self) -> Result<bool> {
-        let mut devtools = self.devtools.lock().await;
-        Ok(page_targets(&mut devtools).await?.len() == 1)
+        Ok(page_targets(&self.devtools).await?.len() == 1)
     }
 
     pub fn alive(&mut self) -> bool {
-        self.devtools.get_mut().healthy
+        self.devtools.is_healthy()
             && matches!(self.child.try_wait(), Ok(None))
             && self.display.alive()
     }
@@ -364,11 +464,18 @@ impl Browser {
     }
 
     async fn cmd(&self, method: &str, params: Value) -> Result<Value> {
-        self.devtools
-            .lock()
-            .await
+        let result = self
+            .devtools
             .call(Some(&self.session), method, params)
-            .await
+            .await;
+        if let Err(error) = &result
+            && error
+                .to_string()
+                .contains("Session with given id not found")
+        {
+            self.devtools.mark_unhealthy();
+        }
+        result
     }
 
     async fn script(&self, script: &str, args: Value) -> Result<Value> {
@@ -390,16 +497,15 @@ impl Browser {
     }
 
     pub async fn navigate(&self, url: &str) -> Result<()> {
-        let mut devtools = self.devtools.lock().await;
-        let result = devtools
-            .call(Some(&self.session), "Page.navigate", json!({"url":url}))
-            .await?;
+        let result = self.cmd("Page.navigate", json!({"url":url})).await?;
         ensure!(
             result.get("errorText").is_none() && result["isDownload"] != true,
             "Chromium navigation failed"
         );
         if let Some(loader) = result["loaderId"].as_str() {
-            devtools.wait_for_document(&self.session, loader).await?;
+            self.devtools
+                .wait_for_document(&self.session, loader)
+                .await?;
         }
         Ok(())
     }
@@ -419,7 +525,7 @@ impl Browser {
                     }
                 }
                 Err(error) => {
-                    if !self.devtools.lock().await.healthy || Instant::now() >= deadline {
+                    if !self.devtools.is_healthy() || Instant::now() >= deadline {
                         return Err(error);
                     }
                 }
@@ -628,8 +734,6 @@ impl Browser {
         );
         let result = self
             .devtools
-            .lock()
-            .await
             .call_with_timeout(
                 Some(&self.session),
                 "Runtime.evaluate",
@@ -753,7 +857,552 @@ impl Browser {
     }
 }
 
-async fn page_targets(devtools: &mut DevTools) -> Result<Vec<String>> {
+const FOCUS_INSPECT_SCRIPT: &str = r#"
+const activeIn = root => {
+    let el = root && root.activeElement;
+    while (el) {
+        if (el.shadowRoot && el.shadowRoot.activeElement) {
+            el = el.shadowRoot.activeElement;
+            continue;
+        }
+        if (el.tagName === "IFRAME") {
+            try {
+                const inner = el.contentDocument && el.contentDocument.activeElement;
+                if (inner && inner !== el.contentDocument.body) {
+                    el = inner;
+                    continue;
+                }
+            } catch {
+                return el;
+            }
+        }
+        break;
+    }
+    return el;
+};
+const el = activeIn(document);
+if (!el || el === document.body || el === document.documentElement) return {kind: "none"};
+const labelFor = node => {
+    const aria = (node.getAttribute("aria-label") || "").trim();
+    if (aria) return aria.slice(0, 80);
+    if (node.id && node.ownerDocument) {
+        try {
+            const lbl = node.ownerDocument.querySelector('label[for="' + CSS.escape(node.id) + '"]');
+            if (lbl && lbl.innerText.trim()) return lbl.innerText.trim().slice(0, 80);
+        } catch {}
+    }
+    const parentLabel = node.closest && node.closest("label");
+    if (parentLabel && parentLabel.innerText.trim()) return parentLabel.innerText.trim().slice(0, 80);
+    return (node.placeholder || node.title || node.name || "").trim().slice(0, 80);
+};
+if (el.tagName === "SELECT" && !el.disabled) {
+    const options = [];
+    for (let i = 0; i < el.options.length && options.length < 500; i++) {
+        const opt = el.options[i];
+        const group = opt.parentElement && opt.parentElement.tagName === "OPTGROUP"
+            ? (opt.parentElement.label || null) : null;
+        options.push({
+            index: i,
+            value: String(opt.value || ""),
+            label: String(opt.label || opt.text || opt.value || ""),
+            disabled: !!opt.disabled || !!(group && opt.parentElement.disabled),
+            selected: !!opt.selected,
+            group,
+        });
+    }
+    return {kind: "select", label: labelFor(el), multiple: !!el.multiple, options};
+}
+if (el.tagName === "IFRAME") {
+    return {kind: "iframe", label: labelFor(el) || "Embedded field"};
+}
+const tag = el.tagName;
+const nonText = new Set(["button","submit","reset","checkbox","radio","file","image","hidden","range","color"]);
+const isInput = tag === "INPUT" && !nonText.has((el.type || "text").toLowerCase());
+const isEditable = isInput || tag === "TEXTAREA" || !!el.isContentEditable;
+if (!isEditable || el.readOnly || el.disabled) return {kind: "none"};
+const rawType = isInput ? (el.type || "text").toLowerCase() : "text";
+const inputType = ["text","email","password","tel","number","url","search"].includes(rawType) ? rawType : "text";
+return {
+    kind: "input",
+    inputType,
+    inputMode: String(el.inputMode || ""),
+    autocomplete: String(el.getAttribute("autocomplete") || ""),
+    label: labelFor(el),
+    placeholder: String(el.placeholder || "").slice(0, 80),
+    isPassword: inputType === "password",
+    isMultiline: tag === "TEXTAREA" || !!el.isContentEditable,
+};
+"#;
+
+const SELECT_APPLY_SCRIPT: &str = r#"
+const activeIn = root => {
+    let el = root && root.activeElement;
+    while (el) {
+        if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+        if (el.tagName === "IFRAME") {
+            try {
+                const inner = el.contentDocument && el.contentDocument.activeElement;
+                if (inner && inner !== el.contentDocument.body) { el = inner; continue; }
+            } catch { break; }
+        }
+        break;
+    }
+    return el;
+};
+const el = activeIn(document);
+if (!el || el.tagName !== "SELECT" || el.disabled) return false;
+const chosen = new Set(arguments[0]);
+for (let i = 0; i < el.options.length; i++) {
+    const opt = el.options[i];
+    if (!opt.disabled) opt.selected = chosen.has(i);
+}
+el.dispatchEvent(new Event("input", {bubbles: true}));
+el.dispatchEvent(new Event("change", {bubbles: true}));
+return true;
+"#;
+
+pub fn clamp_mobile_viewport(width: u32, height: u32, dpr: f64) -> (u32, u32, f64) {
+    let w = width.clamp(MOBILE_MIN_WIDTH, MOBILE_MAX_WIDTH);
+    let h = height.clamp(MOBILE_MIN_HEIGHT, MOBILE_MAX_HEIGHT);
+    let scale = if dpr.is_finite() {
+        dpr.clamp(1.0, 2.0)
+    } else {
+        1.0
+    };
+    (w, h, scale)
+}
+
+fn cdp_key_spec(key: &str) -> Option<(&'static str, &'static str, i32, Option<&'static str>)> {
+    match key {
+        "Enter" => Some(("Enter", "Enter", 13, Some("\r"))),
+        "Tab" => Some(("Tab", "Tab", 9, None)),
+        "Backspace" => Some(("Backspace", "Backspace", 8, None)),
+        "Escape" => Some(("Escape", "Escape", 27, None)),
+        "ArrowLeft" => Some(("ArrowLeft", "ArrowLeft", 37, None)),
+        "ArrowUp" => Some(("ArrowUp", "ArrowUp", 38, None)),
+        "ArrowRight" => Some(("ArrowRight", "ArrowRight", 39, None)),
+        "ArrowDown" => Some(("ArrowDown", "ArrowDown", 40, None)),
+        "Delete" => Some(("Delete", "Delete", 46, None)),
+        "Home" => Some(("Home", "Home", 36, None)),
+        "End" => Some(("End", "End", 35, None)),
+        "a" | "A" => Some(("a", "KeyA", 65, None)),
+        "c" | "C" => Some(("c", "KeyC", 67, None)),
+        "v" | "V" => Some(("v", "KeyV", 86, None)),
+        "x" | "X" => Some(("x", "KeyX", 88, None)),
+        "z" | "Z" => Some(("z", "KeyZ", 90, None)),
+        _ => None,
+    }
+}
+
+impl MobileBridge {
+    #[cfg(test)]
+    pub fn for_test(devtools: DevTools, primary_target: &str, primary_session: &str) -> Self {
+        Self {
+            devtools,
+            primary_target: primary_target.to_owned(),
+            primary_session: primary_session.to_owned(),
+            mobile_override: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn primary_target(&self) -> &str {
+        &self.primary_target
+    }
+
+    pub fn primary_session(&self) -> &str {
+        &self.primary_session
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.devtools.subscribe()
+    }
+
+    pub async fn enable_target_discovery(&self) -> Result<()> {
+        let _ = self
+            .devtools
+            .call(None, "Target.setDiscoverTargets", json!({"discover": true}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_tabs(&self) -> Result<Vec<TabInfo>> {
+        let result = self
+            .devtools
+            .call(
+                None,
+                "Target.getTargets",
+                json!({"filter": [{"type": "page"}, {"exclude": true}]}),
+            )
+            .await?;
+        let targets = result["targetInfos"]
+            .as_array()
+            .context("Chromium did not report its tabs")?;
+        Ok(targets
+            .iter()
+            .filter(|t| {
+                !t["url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("devtools://"))
+            })
+            .filter_map(|t| {
+                let id = t["targetId"].as_str()?.to_owned();
+                let url = t["url"].as_str().unwrap_or_default().to_owned();
+                let title = t["title"].as_str().unwrap_or_default().to_owned();
+                Some(TabInfo {
+                    primary: id == self.primary_target,
+                    id,
+                    title,
+                    url,
+                })
+            })
+            .collect())
+    }
+
+    pub async fn attach_target(&self, target_id: &str) -> Result<String> {
+        if target_id == self.primary_target {
+            return Ok(self.primary_session.clone());
+        }
+        let attached = self
+            .devtools
+            .call(
+                None,
+                "Target.attachToTarget",
+                json!({"targetId": target_id, "flatten": true}),
+            )
+            .await?;
+        let session = attached["sessionId"]
+            .as_str()
+            .context("Chromium did not attach to tab")?
+            .to_owned();
+        let _ = self
+            .devtools
+            .call(Some(&session), "Page.enable", json!({}))
+            .await;
+        Ok(session)
+    }
+
+    pub async fn detach_target(&self, session_id: &str) {
+        if session_id == self.primary_session {
+            return;
+        }
+        let _ = self
+            .devtools
+            .call(
+                None,
+                "Target.detachFromTarget",
+                json!({"sessionId": session_id}),
+            )
+            .await;
+    }
+
+    pub async fn activate_target(&self, target_id: &str) -> Result<()> {
+        self.devtools
+            .call(
+                None,
+                "Target.activateTarget",
+                json!({"targetId": target_id}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn close_target(&self, target_id: &str) -> Result<()> {
+        ensure!(
+            target_id != self.primary_target,
+            "cannot close the primary tab"
+        );
+        self.devtools
+            .call(None, "Target.closeTarget", json!({"targetId": target_id}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_viewport(
+        &self,
+        session: &str,
+        width: u32,
+        height: u32,
+        dpr: f64,
+    ) -> Result<(u32, u32, f64)> {
+        let (w, h, scale) = clamp_mobile_viewport(width, height, dpr);
+        self.mobile_override.store(true, Ordering::Release);
+        self.devtools
+            .call(
+                Some(session),
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": w,
+                    "height": h,
+                    "deviceScaleFactor": scale,
+                    "mobile": false,
+                }),
+            )
+            .await?;
+        Ok((w, h, scale))
+    }
+
+    pub async fn start_screencast(
+        &self,
+        session: &str,
+        width: u32,
+        height: u32,
+        dpr: f64,
+    ) -> Result<()> {
+        let (w, h, scale) = clamp_mobile_viewport(width, height, dpr);
+        let max_w = ((w as f64) * scale).round() as u32;
+        let max_h = ((h as f64) * scale).round() as u32;
+        self.devtools
+            .call(
+                Some(session),
+                "Page.startScreencast",
+                json!({
+                    "format": "jpeg",
+                    "quality": 80,
+                    "maxWidth": max_w,
+                    "maxHeight": max_h,
+                    "everyNthFrame": 1,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn stop_screencast(&self, session: &str) {
+        let _ = self
+            .devtools
+            .call(Some(session), "Page.stopScreencast", json!({}))
+            .await;
+    }
+
+    pub async fn ack_screencast(&self, session: &str, frame_session_id: u64) {
+        let _ = self
+            .devtools
+            .call(
+                Some(session),
+                "Page.screencastFrameAck",
+                json!({"sessionId": frame_session_id}),
+            )
+            .await;
+    }
+
+    pub async fn clear_viewport(&self, session: &str) {
+        let _ = self
+            .devtools
+            .call(Some(session), "Page.stopScreencast", json!({}))
+            .await;
+        let _ = self
+            .devtools
+            .call(
+                Some(session),
+                "Emulation.clearDeviceMetricsOverride",
+                json!({}),
+            )
+            .await;
+        if session == self.primary_session {
+            self.mobile_override.store(false, Ordering::Release);
+        }
+    }
+
+    pub async fn tap_and_inspect(&self, session: &str, x: i32, y: i32) -> Result<FocusInfo> {
+        self.devtools
+            .call(
+                Some(session),
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": x, "y": y}),
+            )
+            .await?;
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.devtools
+                .call(
+                    Some(session),
+                    "Input.dispatchMouseEvent",
+                    json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
+                )
+                .await?;
+        }
+        self.inspect_focus(session).await
+    }
+
+    pub async fn inspect_focus(&self, session: &str) -> Result<FocusInfo> {
+        let expression = format!("(function() {{ {FOCUS_INSPECT_SCRIPT} }})()");
+        let result = self
+            .devtools
+            .call(
+                Some(session),
+                "Runtime.evaluate",
+                json!({"expression": expression, "returnByValue": true}),
+            )
+            .await?;
+        if result.get("exceptionDetails").is_some() {
+            return Ok(FocusInfo::None);
+        }
+        Ok(serde_json::from_value(result["result"]["value"].clone()).unwrap_or(FocusInfo::None))
+    }
+
+    pub async fn select_options(&self, session: &str, indices: &[usize]) -> Result<bool> {
+        let args = json!([indices]);
+        let expression = format!("(function() {{ {SELECT_APPLY_SCRIPT} }}).apply(null, {args})");
+        let result = self
+            .devtools
+            .call(
+                Some(session),
+                "Runtime.evaluate",
+                json!({"expression": expression, "returnByValue": true}),
+            )
+            .await?;
+        Ok(result["result"]["value"].as_bool().unwrap_or(false))
+    }
+
+    pub async fn wheel(&self, session: &str, x: i32, y: i32, dx: f64, dy: f64) -> Result<()> {
+        let dx = if dx.is_finite() {
+            dx.clamp(-2000.0, 2000.0)
+        } else {
+            0.0
+        };
+        let dy = if dy.is_finite() {
+            dy.clamp(-2000.0, 2000.0)
+        } else {
+            0.0
+        };
+        self.devtools
+            .call(
+                Some(session),
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn insert_text(&self, session: &str, text: &str) -> Result<()> {
+        ensure!(text.len() <= 4096, "text input too long");
+        self.devtools
+            .call(Some(session), "Input.insertText", json!({"text": text}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn dispatch_key(
+        &self,
+        session: &str,
+        key: &str,
+        shift: bool,
+        ctrl: bool,
+    ) -> Result<()> {
+        let Some((name, code, vk, text)) = cdp_key_spec(key) else {
+            bail!("unsupported key");
+        };
+        let modifiers = (if ctrl { 2 } else { 0 }) | (if shift { 8 } else { 0 });
+        self.devtools
+            .call(
+                Some(session),
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "rawKeyDown",
+                    "key": name,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                    "modifiers": modifiers,
+                }),
+            )
+            .await?;
+        if let Some(ch) = text
+            && !ctrl
+        {
+            self.devtools
+                .call(
+                    Some(session),
+                    "Input.dispatchKeyEvent",
+                    json!({
+                        "type": "char",
+                        "text": ch,
+                        "unmodifiedText": ch,
+                        "key": name,
+                        "code": code,
+                        "windowsVirtualKeyCode": vk,
+                        "modifiers": modifiers,
+                    }),
+                )
+                .await?;
+        }
+        self.devtools
+            .call(
+                Some(session),
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": name,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                    "modifiers": modifiers,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn navigate_history(&self, session: &str, action: &str) -> Result<()> {
+        match action {
+            "reload" => {
+                self.devtools
+                    .call(Some(session), "Page.reload", json!({}))
+                    .await?;
+                Ok(())
+            }
+            "back" | "forward" => {
+                let history = self
+                    .devtools
+                    .call(Some(session), "Page.getNavigationHistory", json!({}))
+                    .await?;
+                let index = history["currentIndex"].as_i64().unwrap_or(0);
+                let entries = history["entries"]
+                    .as_array()
+                    .context("missing navigation history")?;
+                let target_index = if action == "back" {
+                    index - 1
+                } else {
+                    index + 1
+                };
+                if target_index >= 0
+                    && let Some(entry) = entries.get(target_index as usize)
+                    && let Some(entry_id) = entry["id"].as_i64()
+                {
+                    self.devtools
+                        .call(
+                            Some(session),
+                            "Page.navigateToHistoryEntry",
+                            json!({"entryId": entry_id}),
+                        )
+                        .await?;
+                }
+                Ok(())
+            }
+            _ => bail!("unsupported navigation action"),
+        }
+    }
+
+    pub async fn page_meta(&self, session: &str) -> Result<PageMeta> {
+        let history = self
+            .devtools
+            .call(Some(session), "Page.getNavigationHistory", json!({}))
+            .await?;
+        let index = history["currentIndex"].as_i64().unwrap_or(0);
+        let entries = history["entries"].as_array();
+        let len = entries.map_or(0, Vec::len) as i64;
+        let url = entries
+            .and_then(|list| usize::try_from(index).ok().and_then(|i| list.get(i)))
+            .and_then(|entry| entry["url"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        Ok(PageMeta {
+            url,
+            can_back: index > 0,
+            can_forward: index + 1 < len,
+        })
+    }
+}
+
+async fn page_targets(devtools: &DevTools) -> Result<Vec<String>> {
     let result = devtools
         .call(
             None,
@@ -915,6 +1564,213 @@ mod tests {
             configured_timezone(Some("America/Los Angeles".into())),
             None
         );
+    }
+
+    #[test]
+    fn clamps_mobile_viewport_and_maps_cdp_keys() {
+        assert_eq!(clamp_mobile_viewport(100, 100, 0.5), (280, 240, 1.0));
+        assert_eq!(clamp_mobile_viewport(390, 720, 2.0), (390, 720, 2.0));
+        assert_eq!(clamp_mobile_viewport(2000, 1600, 3.0), (1280, 800, 2.0));
+        assert_eq!(clamp_mobile_viewport(412, 680, f64::NAN), (412, 680, 1.0));
+        assert_eq!(
+            cdp_key_spec("Enter"),
+            Some(("Enter", "Enter", 13, Some("\r")))
+        );
+        assert_eq!(cdp_key_spec("Tab"), Some(("Tab", "Tab", 9, None)));
+        assert_eq!(
+            cdp_key_spec("Backspace"),
+            Some(("Backspace", "Backspace", 8, None))
+        );
+        assert_eq!(cdp_key_spec("Escape"), Some(("Escape", "Escape", 27, None)));
+        assert_eq!(
+            cdp_key_spec("ArrowLeft"),
+            Some(("ArrowLeft", "ArrowLeft", 37, None))
+        );
+        assert_eq!(
+            cdp_key_spec("ArrowUp"),
+            Some(("ArrowUp", "ArrowUp", 38, None))
+        );
+        assert_eq!(
+            cdp_key_spec("ArrowRight"),
+            Some(("ArrowRight", "ArrowRight", 39, None))
+        );
+        assert_eq!(
+            cdp_key_spec("ArrowDown"),
+            Some(("ArrowDown", "ArrowDown", 40, None))
+        );
+        assert_eq!(cdp_key_spec("Delete"), Some(("Delete", "Delete", 46, None)));
+        assert_eq!(cdp_key_spec("Home"), Some(("Home", "Home", 36, None)));
+        assert_eq!(cdp_key_spec("End"), Some(("End", "End", 35, None)));
+        assert_eq!(cdp_key_spec("a"), Some(("a", "KeyA", 65, None)));
+        assert_eq!(cdp_key_spec("c"), Some(("c", "KeyC", 67, None)));
+        assert_eq!(cdp_key_spec("v"), Some(("v", "KeyV", 86, None)));
+        assert_eq!(cdp_key_spec("x"), Some(("x", "KeyX", 88, None)));
+        assert_eq!(cdp_key_spec("z"), Some(("z", "KeyZ", 90, None)));
+        assert_eq!(cdp_key_spec("F99"), None);
+    }
+
+    #[tokio::test]
+    async fn mobile_bridge_drives_viewport_tabs_input_and_restores_desktop() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client_stream, mut peer) = tokio::net::UnixStream::pair()?;
+        let devtools = DevTools::from_stream(client_stream);
+        let override_flag = Arc::new(AtomicBool::new(false));
+        let bridge = MobileBridge {
+            devtools,
+            primary_target: "tab-1".into(),
+            primary_session: "sess-1".into(),
+            mobile_override: override_flag.clone(),
+        };
+
+        let peer_task = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            let mut inspect_call = 0u8;
+            while peer.read_exact(&mut byte).await.is_ok() {
+                if byte[0] != 0 {
+                    buf.push(byte[0]);
+                    continue;
+                }
+                let req: Value = serde_json::from_slice(&buf)?;
+                buf.clear();
+                let id = req["id"].as_u64().unwrap();
+                let method = req["method"].as_str().unwrap().to_owned();
+                seen.push(method.clone());
+                let result = match method.as_str() {
+                    "Target.getTargets" => json!({
+                        "targetInfos": [
+                            {"targetId": "tab-1", "type": "page", "url": "https://shop.test/cart", "title": "Cart"},
+                            {"targetId": "tab-2", "type": "page", "url": "https://pay.test/popup", "title": "Pay"},
+                            {"targetId": "dt-1", "type": "page", "url": "devtools://devtools/bundled/app.html", "title": "DT"}
+                        ]
+                    }),
+                    "Target.attachToTarget" => json!({"sessionId": "sess-2"}),
+                    "Page.getNavigationHistory" => json!({
+                        "currentIndex": 1,
+                        "entries": [
+                            {"id": 10, "url": "https://shop.test/"},
+                            {"id": 11, "url": "https://shop.test/cart"},
+                            {"id": 12, "url": "https://shop.test/pay"}
+                        ]
+                    }),
+                    "Runtime.evaluate" => {
+                        let expr = req["params"]["expression"].as_str().unwrap_or("");
+                        if expr.contains("activeIn") && expr.contains("opt.selected = chosen") {
+                            json!({"result": {"value": true}})
+                        } else {
+                            inspect_call += 1;
+                            match inspect_call {
+                                1 => json!({"result": {"value": {
+                                    "kind": "input",
+                                    "inputType": "email",
+                                    "inputMode": "email",
+                                    "autocomplete": "email",
+                                    "label": "Email",
+                                    "placeholder": "you@example.com",
+                                    "isPassword": false,
+                                    "isMultiline": false
+                                }}}),
+                                2 => json!({"result": {"value": {
+                                    "kind": "select",
+                                    "label": "Month",
+                                    "multiple": false,
+                                    "options": [{"index": 0, "value": "01", "label": "Jan", "disabled": false, "selected": true, "group": null}]
+                                }}}),
+                                3 => {
+                                    json!({"result": {"value": {"kind": "iframe", "label": "Card"}}})
+                                }
+                                _ => json!({"exceptionDetails": {"text": "boom"}}),
+                            }
+                        }
+                    }
+                    _ => json!({}),
+                };
+                let reply = json!({"id": id, "result": result});
+                peer.write_all(&serde_json::to_vec(&reply)?).await?;
+                peer.write_all(b"\0").await?;
+            }
+            Ok::<_, anyhow::Error>(seen)
+        });
+
+        assert_eq!(bridge.primary_target(), "tab-1");
+        assert_eq!(bridge.primary_session(), "sess-1");
+        let _rx = bridge.subscribe();
+        bridge.enable_target_discovery().await?;
+        let tabs = bridge.list_tabs().await?;
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs[0].primary && !tabs[1].primary);
+        assert_eq!(bridge.attach_target("tab-1").await?, "sess-1");
+        assert_eq!(bridge.attach_target("tab-2").await?, "sess-2");
+        bridge.activate_target("tab-2").await?;
+        assert!(bridge.close_target("tab-1").await.is_err());
+        bridge.close_target("tab-2").await?;
+        bridge.detach_target("sess-1").await;
+        bridge.detach_target("sess-2").await;
+
+        assert_eq!(
+            bridge.set_viewport("sess-1", 412, 915, 2.0).await?,
+            (412, 800, 2.0)
+        );
+        assert!(override_flag.load(Ordering::Acquire));
+        bridge.start_screencast("sess-1", 412, 800, 2.0).await?;
+        bridge.ack_screencast("sess-1", 3).await;
+        bridge.stop_screencast("sess-1").await;
+
+        assert!(matches!(
+            bridge.tap_and_inspect("sess-1", 20, 30).await?,
+            FocusInfo::Input { .. }
+        ));
+        assert!(matches!(
+            bridge.inspect_focus("sess-1").await?,
+            FocusInfo::Select { .. }
+        ));
+        assert!(matches!(
+            bridge.inspect_focus("sess-1").await?,
+            FocusInfo::Iframe { .. }
+        ));
+        assert_eq!(bridge.inspect_focus("sess-1").await?, FocusInfo::None);
+        assert!(bridge.select_options("sess-1", &[0]).await?);
+
+        bridge.wheel("sess-1", 10, 20, f64::NAN, 5000.0).await?;
+        bridge.wheel("sess-1", 10, 20, 12.0, f64::NAN).await?;
+        bridge.insert_text("sess-1", "4242").await?;
+        assert!(
+            bridge
+                .insert_text("sess-1", &"a".repeat(4097))
+                .await
+                .is_err()
+        );
+        bridge.dispatch_key("sess-1", "Enter", false, false).await?;
+        bridge.dispatch_key("sess-1", "Tab", true, false).await?;
+        bridge.dispatch_key("sess-1", "a", false, true).await?;
+        assert!(
+            bridge
+                .dispatch_key("sess-1", "Nope", false, false)
+                .await
+                .is_err()
+        );
+
+        let meta = bridge.page_meta("sess-1").await?;
+        assert_eq!(meta.url, "https://shop.test/cart");
+        assert!(meta.can_back && meta.can_forward);
+        bridge.navigate_history("sess-1", "back").await?;
+        bridge.navigate_history("sess-1", "forward").await?;
+        bridge.navigate_history("sess-1", "reload").await?;
+        assert!(bridge.navigate_history("sess-1", "nope").await.is_err());
+
+        bridge.clear_viewport("sess-2").await;
+        assert!(override_flag.load(Ordering::Acquire));
+        bridge.clear_viewport("sess-1").await;
+        assert!(!override_flag.load(Ordering::Acquire));
+
+        drop(bridge);
+        let seen = peer_task.await??;
+        assert!(seen.contains(&"Emulation.setDeviceMetricsOverride".to_owned()));
+        assert!(seen.contains(&"Emulation.clearDeviceMetricsOverride".to_owned()));
+        assert!(seen.contains(&"Page.startScreencast".to_owned()));
+        assert!(seen.contains(&"Page.stopScreencast".to_owned()));
+        Ok(())
     }
 
     #[tokio::test]
