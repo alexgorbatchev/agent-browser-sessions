@@ -196,7 +196,6 @@ let mobileSessionId = null;
 let mobileResizeTimer = 0;
 let mobileLastSize = "";
 let mobileLastSent = "";
-let mobileCurrentUrl = "";
 let mobileTabs = [];
 let mobileSelectState = null;
 let mobileGesture = null;
@@ -276,10 +275,6 @@ function formatMobileUrl(raw) {
   } catch { return raw; }
 }
 
-function isExternalHttps(raw) {
-  try { return new URL(raw).protocol === "https:"; } catch { return false; }
-}
-
 function updateMobileMeta(msg) {
   mobileCanBack = !!msg.canBack;
   $("mobile-back").disabled = !mobileCanBack;
@@ -288,11 +283,10 @@ function updateMobileMeta(msg) {
     mobileBackSentinel = true;
     history.pushState({mobileNav: true}, "");
   }
-  mobileCurrentUrl = msg.url || "";
-  const urlText = formatMobileUrl(mobileCurrentUrl);
+  const url = msg.url || "";
+  const urlText = formatMobileUrl(url);
   $("mobile-url").textContent = urlText || "Loading…";
-  $("mobile-url").title = mobileCurrentUrl;
-  $("mobile-open-external").hidden = !isExternalHttps(mobileCurrentUrl);
+  $("mobile-url").title = url;
   mobileTabs = Array.isArray(msg.tabs) ? msg.tabs : [];
   $("mobile-tabs").hidden = mobileTabs.length <= 1;
   $("mobile-tabs").textContent = String(mobileTabs.length);
@@ -476,7 +470,6 @@ function closeMobile() {
   mobileBackSentinel = false;
   mobileGesture = null;
   mobileLastSize = "";
-  mobileCurrentUrl = "";
   mobileTabs = [];
   mobileSessionId = null;
   if (mobileSocket) {
@@ -489,7 +482,6 @@ function closeMobile() {
   $("mobile-stage").hidden = true;
   $("mobile-input-bar").hidden = true;
   $("mobile-tabs").hidden = true;
-  $("mobile-open-external").hidden = true;
   resetMobileInput(true);
   if ($("mobile-select-sheet").open) $("mobile-select-sheet").close();
   if ($("mobile-tab-sheet").open) $("mobile-tab-sheet").close();
@@ -1118,11 +1110,6 @@ $("mobile-tabs").onclick = () => {
   if (!$("mobile-tab-sheet").open) $("mobile-tab-sheet").showModal();
 };
 $("mobile-tab-close-sheet").onclick = () => $("mobile-tab-sheet").close();
-$("mobile-open-external").onclick = () => {
-  if (!isExternalHttps(mobileCurrentUrl)) return;
-  window.open(mobileCurrentUrl, "_blank", "noopener,noreferrer");
-  message("notice", "Opened in your device browser. Logins or checkouts there do not sync back to this session.");
-};
 $("mobile-fullscreen").onclick = () => setMobileFullscreen(true);
 $("mobile-exit-fullscreen").onclick = () => setMobileFullscreen(false);
 $("mobile-fs-keyboard").onclick = () => {

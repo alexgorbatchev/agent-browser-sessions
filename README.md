@@ -4,7 +4,7 @@
 
 - **Persistent sign-in.** Each session has its own Chromium profile on disk. An operator can take control to handle a website login or MFA prompt.
 - **One controller per browser.** An agent acquires a renewable lease for a job. Other authorized users can watch. Operator takeover immediately invalidates the agent's lease.
-- **Session overview.** Visible thumbnails update roughly once per second. Open a session to watch the full-size view or take private control. On phones and narrow screens, private control opens in a portrait mobile viewport with one-finger scrolling, a smart keyboard and autofill bar, native dropdown pickers, popup/tab switching, a full-screen mode with a floating exit control (leaving the phone's back button for browser navigation), an optional non-syncing "Open in device browser" escape hatch, and a one-tap toggle back to the full desktop viewer (where Pan and Fit remain available).
+- **Session overview.** Visible thumbnails update roughly once per second. Open a session to watch the full-size view or take private control. On phones and narrow screens, private control opens in a portrait mobile viewport with one-finger scrolling, a smart keyboard and autofill bar, native dropdown pickers, popup/tab switching, a full-screen mode with a floating exit control (leaving the phone's back button for browser navigation), and a one-tap toggle back to the full desktop viewer (where Pan and Fit remain available).
 - **Scheduled checks.** Each profile can revisit a page and look for an element visible after login. That selector alone decides whether the session is still signed in: when it is missing, the broker pauses the session for sign-in. Page content such as login forms never changes the sign-in state.
 
 # How It Works

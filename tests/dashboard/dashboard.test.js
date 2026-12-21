@@ -640,7 +640,7 @@ test("reads global and per-session activity with filtering, paging and recovery"
   assert.equal(await activity.isVisible(), false);
 });
 
-test("mobile private handoff streams a phone viewport with 1-finger scroll, smart keyboard, select picker, tabs, external URL, and Desktop fallback", async t => {
+test("mobile private handoff streams a phone viewport with 1-finger scroll, smart keyboard, select picker, tabs, fullscreen, and Desktop fallback", async t => {
   const {page, state} = await fixture(t, {
     signIn: "protected",
     initial: [{...profiles[2], label: "SpotHero", url: "https://spothero.com/checkout"}],
@@ -649,14 +649,6 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
   const wsEvents = [];
   let activeWs = null;
   let wsCount = 0;
-  const openedUrls = [];
-  await page.addInitScript(() => {
-    window.__opened = [];
-    window.open = (url, target, features) => {
-      window.__opened.push({url, target, features});
-      return null;
-    };
-  });
   const sampleJpeg = await page.screenshot({type: "jpeg", quality: 60});
   await page.routeWebSocket("ws://dashboard.test/desktop/*/mobile", ws => {
     wsCount++;
@@ -800,10 +792,7 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
     assert.ok(wsEvents.some(e => e.type === "nav" && e.action === "back"));
     assert.ok(wsEvents.some(e => e.type === "nav" && e.action === "reload"));
   });
-  await page.getByRole("button", {name: "Open in device browser"}).click();
-  await page.getByText("Opened in your device browser.", {exact: false}).waitFor();
-  openedUrls.push(...await page.evaluate(() => window.__opened));
-  assert.equal(openedUrls[0].url, "https://spothero.com/checkout/reservation-42");
+  assert.equal(await page.getByRole("button", {name: "Open in device browser"}).count(), 0);
 
   activeWs.send(JSON.stringify({
     type: "meta",
