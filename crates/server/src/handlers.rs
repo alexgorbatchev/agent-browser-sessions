@@ -15,7 +15,7 @@ use axum::{
     Extension, Json,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -138,7 +138,10 @@ fn frame_url(st: &Shared, id: &str) -> Option<String> {
 }
 fn with_sign_in_url(st: &Shared, view: &View) -> Result<Value> {
     let mut output = serde_json::to_value(view).map_err(|_| fail())?;
-    if let Some(base) = &st.sign_in_base {
+    if let Some(base) = &st.sign_in_base
+        && !view.paused
+        && !view.archived
+    {
         let mut link = base.clone();
         link.set_path(&format!("/sign-in/{}", view.profile.id));
         output["sign_in_url"] = link.as_str().into();
@@ -227,7 +230,7 @@ pub async fn setup_check(
     session.record.needs_sign_in = false;
     session.record.recheck_after_control = false;
     session.record.notification = None;
-    session.record.last_checked = Some(now());
+    session.record.checked(now());
     session.record.last_synced = session.record.last_checked;
     session.record.last_refreshed = session.record.last_checked;
     session.record.last_check_result = Some("verified".into());
@@ -263,7 +266,7 @@ pub async fn disable_check(
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Settings {
+struct Settings {
     label: String,
     url: String,
     check_url: Option<String>,
@@ -276,14 +279,43 @@ pub async fn edit_session(
     h: HeaderMap,
     Path(id): Path<String>,
     Extension(event): Extension<EventContext>,
-    Json(settings): Json<Settings>,
+    method: Method,
+    Json(mut fields): Json<serde_json::Map<String, Value>>,
 ) -> Result<Json<View>> {
     st.access.auth(&h)?.require_operator()?;
-    let mut session = st.get(&h, &id).await?;
+    let mut session = st.get_any(&h, &id).await?;
+    if session.record.archived {
+        return Err(Error::new(
+            StatusCode::LOCKED,
+            "restore the session before editing it",
+        ));
+    }
     session.expire();
     if session.lease.is_some() {
         return Err(busy());
     }
+    if method == Method::PATCH {
+        if fields.is_empty() {
+            return Err(bad("provide at least one session setting"));
+        }
+        // Merge under the same lock as the write so unrelated edits cannot overwrite each other.
+        let current = &session.profile;
+        fields
+            .entry("label")
+            .or_insert_with(|| json!(current.label));
+        fields.entry("url").or_insert_with(|| json!(current.url));
+        fields
+            .entry("check_url")
+            .or_insert_with(|| json!(current.check_url));
+        fields
+            .entry("ready_selector")
+            .or_insert_with(|| json!(current.ready_selector));
+        fields
+            .entry("refresh_seconds")
+            .or_insert_with(|| json!(current.refresh_seconds));
+    }
+    let settings: Settings = serde_json::from_value(Value::Object(fields))
+        .map_err(|_| Error::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid session settings"))?;
     let profile = Profile {
         label: settings.label,
         url: settings.url,
@@ -328,9 +360,88 @@ pub async fn get_profile(
     h: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    let view = st.get(&h, &id).await?.view();
+    let view = st.get_any(&h, &id).await?.view();
     Ok(Json(with_sign_in_url(&st, &view)?))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Pause,
+    Resume,
+    Archive,
+    Restore,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lifecycle {
+    action: Change,
+}
+
+pub async fn lifecycle(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
+    Json(change): Json<Lifecycle>,
+) -> Result<Json<View>> {
+    use Change::*;
+    event.detail(match change.action {
+        Pause => "Pause session",
+        Resume => "Resume session",
+        Archive => "Archive session",
+        Restore => "Restore session",
+    });
+    st.access.auth(&h)?.require_operator()?;
+    let mut session = st.get_any(&h, &id).await?;
+    session.expire();
+    if session.lease.is_some() {
+        return Err(busy());
+    }
+    let previous = session.record.clone();
+    match change.action {
+        Pause | Resume if previous.archived => {
+            return Err(Error::new(StatusCode::LOCKED, "restore the session first"));
+        }
+        Pause => session.record.paused = true,
+        Resume => session.record.paused = false,
+        Archive => session.record.archived = true,
+        Restore => session.record.archived = false,
+    }
+    if previous.paused == session.record.paused && previous.archived == session.record.archived {
+        event.detail("Session status already matched");
+        return Ok(Json(session.view()));
+    }
+    // Keep the previous observation in history until we can check the reopened browser.
+    if !session.record.stopped() {
+        session.record.check_after_resume = !session.profile.ready_selector.is_empty();
+    }
+    if let Err(error) = st.save(&session).await {
+        session.record = previous;
+        return Err(error);
+    }
+    if session.record.stopped() {
+        let reason = if session.record.archived {
+            "Browser closed when session was archived"
+        } else {
+            "Browser closed when session was paused"
+        };
+        close_browser(&st, &mut session, reason).await;
+    }
+    Ok(Json(session.view()))
+}
+
+async fn close_browser(st: &Shared, session: &mut Session, reason: &'static str) {
+    session.invalidate_thumb();
+    session.stop_watchers(false).await;
+    session.opened_at = None;
+    if let Some(browser) = session.browser.take() {
+        browser.close().await;
+        st.audit.browser_event(&session.profile.id, reason).await;
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcquireOptions {
@@ -468,7 +579,7 @@ pub async fn release(
         s.record.notification = None;
         s.record.error = false;
         let ts = now();
-        s.record.last_checked = Some(ts);
+        s.record.checked(ts);
         s.record.last_refreshed = Some(ts);
         if s.profile.ready_selector.is_empty() {
             event.detail("Private handoff without a selector");
@@ -639,7 +750,7 @@ pub async fn action(
     let origin = s.profile.origin();
     if matches!(cmd, Action::Challenge) {
         s.record.challenge();
-        s.record.last_checked = Some(now());
+        s.record.checked(now());
         s.record.last_check_result = Some("needs_sign_in".into());
         s.stop_watchers(true).await;
         s.lease = None;
@@ -665,7 +776,7 @@ pub async fn action(
             let (page, ready) = b.read(&origin, &selector).await?;
             if ready {
                 event.detail("Read page with signed-in element");
-                s.record.last_checked = Some(now());
+                s.record.checked(now());
                 s.record.last_synced = s.record.last_checked;
                 s.record.last_check_result = Some(
                     if s.record.check_verified {
@@ -904,15 +1015,12 @@ pub async fn set_programmatic(
             session.profile.programmatic = previous;
             return Err(error);
         }
-        session.invalidate_thumb();
-        session.stop_watchers(false).await;
-        session.opened_at = None;
-        if let Some(browser) = session.browser.take() {
-            browser.close().await;
-            st.audit
-                .browser_event(&id, "Browser closed after programmatic access changed")
-                .await;
-        }
+        close_browser(
+            &st,
+            &mut session,
+            "Browser closed after programmatic access changed",
+        )
+        .await;
     }
     Ok(Json(session.view()))
 }

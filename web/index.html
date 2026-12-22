@@ -35,7 +35,13 @@
     </section>
     <section id="overview">
       <div class="heading">
-        <div><h1>Sessions</h1><p id="summary" class="summary" aria-live="polite">Connecting…</p></div>
+        <div>
+          <h1 id="overview-title">Sessions</h1>
+          <div class="summary session-count">
+            <span id="summary" aria-live="polite">Connecting…</span>
+            <a id="show-archive" href="#/archive" hidden>Archive</a>
+          </div>
+        </div>
         <div class="actions"><label class="search" id="search-field" hidden>
           <span class="glass" aria-hidden="true"></span>
           <input id="filter" type="search" placeholder="Find a session" aria-label="Find a session" autocomplete="off">
@@ -133,7 +139,12 @@
           <div id="stat-controller-row" hidden><dt>Controller</dt><dd id="stat-controller">—</dd></div>
           <div id="stat-site-row" hidden><dt>Site</dt><dd id="stat-site">—</dd></div>
         </dl>
-        <button id="edit-session" type="button" class="tool" hidden>Edit session</button>
+        <div id="session-actions" class="actions" hidden>
+          <button id="edit-session" type="button">Edit session</button>
+          <button id="pause-session" type="button">Pause</button>
+          <button id="archive-session" type="button">Archive</button>
+        </div>
+        <p id="session-hint" hidden></p>
       </section>
       <div id="mobile-bar" class="mobile-bar" aria-label="Mobile browser navigation" hidden>
         <div class="mobile-nav">
@@ -163,6 +174,7 @@
           <p id="stage-message" role="status">Loading preview…</p>
           <p id="stage-meta" class="stage-meta" hidden></p>
           <div id="stage-actions" class="stage-actions" hidden></div>
+          <button id="reactivate" type="button" class="primary" hidden></button>
         </div>
         <iframe id="desktop" title="Selkies remote browser" allow="clipboard-read; clipboard-write; fullscreen" hidden></iframe>
         <div id="mobile-stage" class="mobile-stage" hidden>

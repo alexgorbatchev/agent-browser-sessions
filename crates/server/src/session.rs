@@ -86,6 +86,10 @@ impl Profile {
 pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisioned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub last_checked: Option<u64>,
     pub last_synced: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +102,8 @@ pub struct Record {
     pub check_verified: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recheck_after_control: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_after_resume: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check_result: Option<String>,
     #[serde(default)]
@@ -106,6 +112,15 @@ pub struct Record {
     pub notify_after: u64,
 }
 impl Record {
+    pub fn stopped(&self) -> bool {
+        self.paused || self.archived
+    }
+
+    pub fn checked(&mut self, at: u64) {
+        self.last_checked = Some(at);
+        self.check_after_resume = false;
+    }
+
     pub fn challenge(&mut self) {
         if !self.needs_sign_in {
             self.notification = Some(Uuid::new_v4().to_string());
@@ -198,6 +213,8 @@ pub struct View {
     #[serde(flatten)]
     pub profile: Profile,
     pub status: &'static str,
+    pub paused: bool,
+    pub archived: bool,
     pub controller: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_expires_at: Option<u64>,
@@ -370,7 +387,11 @@ impl Session {
     pub fn view(&mut self) -> View {
         self.expire();
         let human = self.lease.as_ref().is_some_and(|l| l.human);
-        let status = if human {
+        let status = if self.record.archived {
+            "archived"
+        } else if self.record.paused {
+            "paused"
+        } else if human {
             "private"
         } else if self.record.needs_sign_in {
             "needs_sign_in"
@@ -388,10 +409,13 @@ impl Session {
         } else {
             "none"
         };
-        let sign_in_state = if self.record.needs_sign_in {
+        let sign_in_state = if self.record.stopped() {
+            "unknown"
+        } else if self.record.needs_sign_in {
             "needs_sign_in"
         } else if self.record.check_verified {
             if !self.record.error
+                && !self.record.check_after_resume
                 && self.record.last_synced.is_some()
                 && self.record.last_check_result.as_deref() != Some("failed")
             {
@@ -402,7 +426,7 @@ impl Session {
         } else {
             "unverified"
         };
-        let check_state = if self.profile.refresh_seconds > 0 {
+        let check_state = if self.profile.refresh_seconds > 0 && !self.record.stopped() {
             if self.lease.is_some() {
                 "paused_for_control"
             } else {
@@ -416,6 +440,8 @@ impl Session {
         View {
             profile: self.profile.clone(),
             status,
+            paused: self.record.paused,
+            archived: self.record.archived,
             controller: self.lease.as_ref().map(|l| l.user.clone()),
             lease_expires_at: self.lease.as_ref().map(|l| now() + l.remaining().as_secs()),
             last_checked: self.record.last_checked,
@@ -433,10 +459,11 @@ impl Session {
         self.expire();
         self.lease.is_none()
             && self.profile.refresh_seconds > 0
-            && self
-                .record
-                .last_checked
-                .is_none_or(|t| time.saturating_sub(t) >= self.profile.refresh_seconds)
+            && (self.record.check_after_resume
+                || self
+                    .record
+                    .last_checked
+                    .is_none_or(|t| time.saturating_sub(t) >= self.profile.refresh_seconds))
     }
     pub fn needs_recovery_check(&mut self) -> bool {
         self.expire();

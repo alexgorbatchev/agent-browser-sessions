@@ -2,8 +2,9 @@ const $ = id => document.getElementById(id);
 const names = {
   idle: "Idle", active: "Active", private: "Private control",
   needs_sign_in: "Needs sign-in", error: "Check failed",
+  paused: "Paused", archived: "Archived",
 };
-const priorities = {needs_sign_in: 0, error: 1, active: 2, private: 3, idle: 4};
+const priorities = {needs_sign_in: 0, error: 1, active: 2, private: 3, idle: 4, paused: 5};
 const signInId = location.pathname.match(/^\/sign-in\/([a-z0-9-]{1,64})$/)?.[1];
 const tabKey = signInId ? "browser-sessions.sign-in." + signInId : "browser-sessions.dashboard";
 let gatewayAuth = !!signInId;
@@ -15,6 +16,7 @@ let watch = null;
 let expiredControl = null;
 let revision = 0;
 let updating = false;
+let changing = false;
 let watchPending = false;
 let listError = "";
 let activitySession = null;
@@ -34,7 +36,8 @@ const activityRoute = () => {
 };
 const base = id => "/api/sessions/" + encodeURIComponent(id);
 const label = state => names[state] ?? "Unknown";
-const masked = state => state === "private" || (state === "needs_sign_in" && role !== "operator");
+const stopped = state => state === "paused" || state === "archived";
+const masked = state => stopped(state) || state === "private" || (state === "needs_sign_in" && role !== "operator");
 const browserRunning = session => session?.browser_running ?? (session?.status !== "idle");
 const canWatch = session => !!session && !masked(session.status) &&
   (browserRunning(session) || (session.status === "needs_sign_in" && role === "operator"));
@@ -94,6 +97,7 @@ function formatInterval(seconds) {
 
 function signInStateText(session) {
   if (!session) return "Unavailable";
+  if (stopped(session.status)) return "Not monitored";
   if (session.sign_in_state === "needs_sign_in" || session.status === "needs_sign_in") return "Sign-in required";
   if (session.sign_in_state === "verified") return "Verified";
   if (session.sign_in_state === "pending_verification") return "Verification pending";
@@ -125,6 +129,7 @@ function lastCheckText(session) {
 
 function browserStateText(session) {
   if (!session) return "Unavailable";
+  if (stopped(session.status)) return "Closed";
   if (session.status === "private") return "Locked in private control" + (session.controller ? " (" + session.controller + ")" : "");
   if (session.status === "error") return "Check failed" + (browserRunning(session) ? " · Browser running" : "");
   if (session.status === "active") return "Active" + (session.controller ? " · " + session.controller : "");
@@ -672,6 +677,7 @@ function renderCard(session) {
   }
   if (masked(session.status)) clearFrame(view.preview);
   view.preview.querySelector("span").textContent = session.status === "private" ? "Locked in private control"
+    : stopped(session.status) ? "Browser closed"
     : masked(session.status) ? "Sign-in required · Preview hidden"
     : session.status === "idle" ? "No active browser"
     : session.status === "error" ? "Check failed · Waiting for preview"
@@ -684,13 +690,21 @@ function renderCard(session) {
 }
 
 function overview() {
+  const archive = location.hash === "#/archive";
+  const group = sessions.filter(s => (s.status === "archived") === archive);
+  const otherCount = sessions.length - group.length;
   const search = $("filter").value.trim().toLowerCase();
-  const filtered = sessions.filter(s => (s.label + " " + s.id).toLowerCase().includes(search));
+  const filtered = group.filter(s => (s.label + " " + s.id).toLowerCase().includes(search));
   filtered.sort((a,b) => (priorities[a.status] ?? 5) - (priorities[b.status] ?? 5) || a.label.localeCompare(b.label));
-  $("summary").textContent = sessions.length === 1 ? "1 session" : sessions.length + " sessions";
-  $("search-field").hidden = !sessions.length;
-  $("new-session").hidden = role !== "operator";
-  message("empty", !sessions.length ? "No sessions connected." : !filtered.length ? "No matching sessions." : "");
+  $("overview-title").textContent = archive ? "Archive" : "Sessions";
+  $("summary").textContent = group.length === 1 ? "1 session" : group.length + " sessions";
+  $("show-archive").hidden = !archive && !otherCount;
+  $("show-archive").href = archive ? "#/" : "#/archive";
+  $("show-archive").textContent = archive ? "All sessions" : "Archive (" + otherCount + ")";
+  $("search-field").hidden = !group.length;
+  $("new-session").hidden = role !== "operator" || archive;
+  const empty = archive ? "No archived sessions." : otherCount ? "All sessions are archived." : "No sessions connected.";
+  message("empty", !group.length ? empty : !filtered.length ? "No matching sessions." : "");
   const visible = new Set(filtered.map(s => s.id));
   for (const [id, view] of cardViews) {
     if (visible.has(id)) continue;
@@ -732,8 +746,24 @@ function updateStatusPanel(session) {
   $("stat-last").textContent = lastCheckText(session);
   $("stat-match-row").hidden = !session?.last_synced || !session.ready_selector;
   $("stat-match").textContent = dateText(session?.last_synced, true);
-  $("edit-session").hidden = !session || !!signInId || role !== "operator";
-  $("edit-session").disabled = !!session && session.control_mode !== "none";
+  const manage = !!session && !signInId && role === "operator";
+  const archived = session?.status === "archived";
+  const paused = session?.status === "paused";
+  const busy = session?.control_mode !== "none";
+  $("session-actions").hidden = !manage;
+  $("edit-session").hidden = $("pause-session").hidden = archived;
+  $("pause-session").textContent = paused ? "Resume" : "Pause";
+  $("pause-session").dataset.action = paused ? "resume" : "pause";
+  $("archive-session").textContent = archived ? "Restore" : "Archive";
+  $("archive-session").dataset.action = archived ? "restore" : "archive";
+  $("reactivate").hidden = !manage || !(paused || archived);
+  $("reactivate").textContent = archived ? "Restore session" : "Resume session";
+  $("reactivate").dataset.action = archived ? "restore" : "resume";
+  for (const button of document.querySelectorAll("#session-actions button, #reactivate")) {
+    button.disabled = changing || busy;
+  }
+  message("session-hint", !manage ? "" : busy ? "Release control before changing this session."
+    : !paused && !archived && browserRunning(session) ? "Pause and archive close the browser. Some sites may require sign-in again." : "");
   $("stat-controller").textContent = session?.controller || "";
   $("stat-controller-row").hidden = !session?.controller;
   const host = siteHost(session);
@@ -741,10 +771,11 @@ function updateStatusPanel(session) {
   $("stat-site-row").hidden = !host;
 }
 
-function renderStageEmpty({title = "", text = "", meta = "", actions = [], busy = false} = {}) {
+function renderStageEmpty({title = "", text = "", meta = "", actions = [], busy = false, idle = false} = {}) {
   const show = Boolean(title || text || meta || actions.length);
   $("stage-empty").hidden = !show;
   $("stage-empty").classList.toggle("opening", busy);
+  $("stage-empty").classList.toggle("idle", idle);
   message("stage-title", title);
   message("stage-message", text);
   message("stage-meta", meta);
@@ -786,6 +817,21 @@ function detail(session) {
   $("detail-sign-out").hidden = gatewayAuth;
   const own = !!control && control.id === session?.id;
   const expired = !own && !!expiredControl && expiredControl.id === id;
+  if (stopped(session?.status)) {
+    revokeUI();
+    expiredControl = null;
+    signInAttempt = null;
+    $("details").textContent = $("details").title = "";
+    $("control").hidden = $("reconnect").hidden = true;
+    const archived = session.status === "archived";
+    setModePill(label(session.status), session.status);
+    renderStageEmpty({
+      title: archived ? "Session archived" : "Session paused",
+      text: "Browser access, checks and alerts are off. The saved profile and history are intact.",
+      meta: archived && session.paused ? "This session will stay paused when restored." : "",
+    });
+    return;
+  }
   if (signInId) {
     renderSignIn(session, own, expired);
     return;
@@ -860,13 +906,15 @@ function detail(session) {
     });
     return;
   }
-  setModePill("Watching", "watch");
+  if (canWatch(session)) setModePill("Watching", "watch");
+  else setModePill(label(session.status), session.status);
   if (streamingWatch) {
     renderStageEmpty();
     return;
   }
   if (!canWatch(session)) {
     renderStageEmpty({
+      idle: true,
       title: "No active browser",
       text: role === "operator"
         ? "This profile is idle. Take control to open the browser, or wait for an agent lease."
@@ -1015,7 +1063,8 @@ async function ensureWatch(session, force = false) {
   watchPending = true;
   try {
     const result = await request(ticketUrl, {method: "POST", body: {}});
-    if (stamp !== revision || selected() !== id || !role || control?.id === id) return;
+    if (stamp !== revision || selected() !== id || !role || control?.id === id ||
+        !canWatch(sessions.find(s => s.id === id))) return;
     if (!result) {
       stopWatch();
       hideDesktop();
@@ -1121,7 +1170,7 @@ async function connect(credential, saved = {}) {
         await request(base(lease.id) + "/renew", {method: "POST", body: {}, lease: lease.key});
         restore = lease.id === selected();
       } catch (error) {
-        if (![403, 404, 409].includes(error.status)) throw error;
+        if (![403, 404, 409, 423].includes(error.status)) throw error;
         startSignIn = false;
         expiredControl = {id: lease.id, reason: "Private control is no longer available."};
         notice = "Private control is no longer available.";
@@ -1166,6 +1215,34 @@ $("connect").addEventListener("submit", async event => {
 $("sign-out").onclick = disconnect;
 $("detail-sign-out").onclick = disconnect;
 $("status-toggle").onclick = () => setStatusPanel($("status-panel").hidden);
+$("show-archive").onclick = () => {
+  $("filter").value = "";
+  saveTab();
+};
+async function changeSession(event) {
+  const id = selected();
+  const session = sessions.find(s => s.id === id);
+  if (!session || changing) return;
+  const stamp = revision;
+  const action = event.currentTarget.dataset.action;
+  changing = true;
+  updateStatusPanel(session);
+  message("notice");
+  try {
+    const updated = await request(base(id) + "/lifecycle", {method: "POST", body: {action}});
+    if (stamp !== revision) return;
+    revision++;
+    Object.assign(sessions.find(s => s.id === id), updated);
+    detail(updated);
+  } catch (error) {
+    if (stamp === revision) report(error);
+  } finally {
+    changing = false;
+    if (selected()) updateStatusPanel(sessions.find(s => s.id === selected()));
+    void update();
+  }
+}
+$("pause-session").onclick = $("archive-session").onclick = $("reactivate").onclick = changeSession;
 narrowViewer.addEventListener("change", sizeDesktop);
 $("view-mode").onclick = () => {
   if (!control) return;
@@ -1561,6 +1638,14 @@ async function loadActivity(older = false) {
 $("activity-category").onchange = $("refresh-activity").onclick = () => void loadActivity();
 $("older-activity").onclick = () => void loadActivity(true);
 
+let originalSettings = null;
+function sessionSettings(fields) {
+  return {
+    label: fields.get("label"), url: fields.get("url"), check_url: fields.get("check_url") || null,
+    ready_selector: fields.get("selector"), refresh_seconds: Number(fields.get("interval")),
+  };
+}
+
 function sessionDialog(session) {
   const form = $("create-session");
   form.reset();
@@ -1575,6 +1660,7 @@ function sessionDialog(session) {
     form.elements.namedItem("interval").value = session.refresh_seconds || "";
     form.elements.namedItem("selector").value = session.ready_selector;
   }
+  originalSettings = session ? sessionSettings(new FormData(form)) : null;
   $("create-dialog").showModal();
 }
 $("new-session").onclick = () => sessionDialog();
@@ -1586,21 +1672,21 @@ $("create-session").onsubmit = async event => {
   const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
   const fields = new FormData(form);
-  const profile = {id: fields.get("id"), label: fields.get("label"), url: fields.get("url")};
-  if (fields.get("interval")) profile.refresh_seconds = Number(fields.get("interval"));
-  if (fields.get("selector")) profile.ready_selector = fields.get("selector");
+  const id = fields.get("id");
+  const settings = sessionSettings(fields);
   try {
-    if (form.elements.namedItem("id").readOnly) {
-      await request(base(profile.id), {method: "PUT", body: {
-        label: profile.label, url: profile.url, check_url: fields.get("check_url") || null,
-        ready_selector: profile.ready_selector || "", refresh_seconds: profile.refresh_seconds || 0,
-      }});
+    if (originalSettings) {
+      const changes = Object.entries(settings).filter(([key, value]) => value !== originalSettings[key]);
+      if (changes.length) await request(base(id), {method: "PATCH", body: Object.fromEntries(changes)});
     } else {
+      const profile = {id, label: settings.label, url: settings.url};
+      if (settings.refresh_seconds) profile.refresh_seconds = settings.refresh_seconds;
+      if (settings.ready_selector) profile.ready_selector = settings.ready_selector;
       await request("/api/sessions", {method: "POST", body: profile});
     }
     $("create-dialog").close();
     await update();
-    location.hash = "/sessions/" + encodeURIComponent(profile.id);
+    location.hash = "/sessions/" + encodeURIComponent(id);
   } catch (error) {
     if (error.status === 401) report(error);
     else message("create-error", error.message);

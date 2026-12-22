@@ -550,6 +550,36 @@ def run(tmp):
         assert cookie_ticket(gw_watch_headers, "sessions_watch")
         assert request("/sign-in/api/sessions/orders/thumbnail", token=None, extra=trusted)
         assert request(setup_path)["status"] == "needs_sign_in"
+        # Even a provisioning grant cannot reactivate an operator's stopped profile.
+        lifecycle = setup_path + "/lifecycle"
+        request(lifecycle, {"action": "archive"}, PROVISIONER, status=403)
+        request(lifecycle, {"action": "delete"}, status=422)
+        request(lifecycle, {"action": "pause", "extra": True}, status=422)
+        request("/sign-in" + lifecycle, {"action": "pause"}, token=None,
+                extra={**trusted, "Origin": "https://other.example"}, status=403)
+        paused = request("/sign-in" + lifecycle, {"action": "pause"}, token=None, extra=trusted)
+        assert paused["status"] == "paused" and not paused["browser_running"]
+        assert "sign_in_url" not in request(setup_path, token=PROVISIONER)
+        request("/api/provision", NEW_PROFILE, PROVISIONER, status=423)
+        request(handoff_path + "/takeover", {}, token=None, extra=trusted, status=423)
+        request("/sign-in/watch/new-profile/ticket", {}, token=None, extra=trusted, status=423)
+        assert request(lifecycle, {"action": "resume"})["status"] == "needs_sign_in"
+        assert request(setup_path, token=PROVISIONER)["sign_in_url"]
+        # A paused profile can be edited without running the newly configured check.
+        parked = "/api/sessions/gw-created"
+        request(parked + "/lifecycle", {"action": "pause"})
+        configured = request(parked, {"label": "Scheduled", "url": gw_created["url"],
+                                      "ready_selector": "main", "refresh_seconds": 30}, method="PUT")
+        assert configured["check_state"] == "paused" and configured["last_checked"] is None
+        request(parked, {}, method="PATCH", status=400)
+        request(parked, {"archived": True}, method="PATCH", status=422)
+        request(parked, {"url": "https://other.example/"}, method="PATCH", status=400)
+        request(parked, {"label": "Incomplete"}, method="PUT", status=422)
+        renamed = request("/sign-in" + parked, {"label": "Parked"}, token=None, extra=trusted, method="PATCH")
+        assert renamed == {**configured, "label": "Parked"}
+        moved = request(parked, {"check_url": "https://example.org/account"}, method="PATCH")
+        assert moved["check_url"] == "https://example.org/account"
+        assert request(parked, {"check_url": None}, method="PATCH") == renamed
         request(handoff_path + "/takeover", {}, token=None, extra={**trusted, "Origin": "https://other.example"}, status=403)
         setup_check = {"url": "https://example.org/account", "ready_selector": ".account-only"}
         request(setup_path + "/schedule", setup_check, PROVISIONER, status=400)
@@ -580,6 +610,10 @@ def run(tmp):
         assert after_release["refresh_seconds"] == 900
         assert after_release["check_state"] == "active"
         assert after_release["sign_in_state"] == "verified"
+        request(setup_path, {"label": "Other"}, PROVISIONER, method="PATCH", status=403)
+        renamed = request(setup_path, {"label": "Verified account"}, method="PATCH")
+        assert renamed["sign_in_state"] == "verified" and renamed["last_synced"] == scheduled["last_synced"]
+        assert renamed["check_url"] == scheduled["check_url"] and renamed["refresh_seconds"] == 900
         # Page content never decides sign-in: a handoff without a selector trusts the operator.
         wall_path = "/api/sessions/login-wall"
         request("/api/provision", {**NEW_PROFILE, "id": "login-wall", "url": "https://example.org/signed-out"}, PROVISIONER, status=201)
@@ -602,6 +636,22 @@ def run(tmp):
         assert managed["sign_in_state"] == "verified" and managed["last_check_result"] == "verified"
         request(managed_path + "/release", {}, PROVISIONER, managed_lease)
         assert request(managed_path, token=PROVISIONER)["status"] == "idle"
+        # A previous match is still useful history, but cannot verify a reopened browser.
+        change_managed = managed_path + "/lifecycle"
+        archived = request(change_managed, {"action": "archive"})
+        assert archived["sign_in_state"] == "unknown" and archived["check_state"] == "paused"
+        restored = request(change_managed, {"action": "restore"})
+        assert restored["last_synced"] == managed["last_synced"] and restored["last_check_result"] == "verified"
+        assert restored["sign_in_state"] == "pending_verification"
+        assert restored["check_state"] == "active" and not restored["browser_running"]
+        eventually(lambda: request(managed_path)["sign_in_state"] == "verified")
+        assert request(managed_path)["browser_running"]
+        # Resuming access must not re-enable a deliberately disabled schedule.
+        disabled = request(managed_path + "/schedule/disable", {})
+        request(change_managed, {"action": "pause"})
+        resumed = request(change_managed, {"action": "resume"})
+        assert resumed["check_state"] == "paused" and resumed["refresh_seconds"] == 0
+        assert resumed["sign_in_state"] == "pending_verification"
         request("/api/sessions/healthy/schedule/disable", {}, token=READER, status=404)
         request(setup_path + "/schedule/disable", {}, token=EDITOR, status=404)
         healthy_schedule = "/api/sessions/healthy/schedule/disable"
@@ -625,6 +675,7 @@ def run(tmp):
         session("/watch")
         session("/watch", token=EDITOR, status=423)
         stuck = request("/api/sessions/needs-login/takeover", {})["lease_id"]
+        request("/api/sessions/needs-login/lifecycle", {"action": "archive"}, status=409)
         request("/api/sessions/needs-login/release", {}, lease=stuck, status=423)
         assert request("/api/sessions/needs-login")["status"] == "private"
         # Take private control of an already-verified profile and let the server restart mid-control.
@@ -650,6 +701,11 @@ def run(tmp):
             and request(setup_path)["last_synced"]
         )
         assert request("/api/sessions/needs-login")["status"] == "needs_sign_in"
+        still_disabled = request(managed_path)
+        assert still_disabled["last_checked"] == disabled["last_checked"] and not still_disabled["browser_running"]
+        assert still_disabled["sign_in_state"] == "pending_verification"
+        assert request(parked)["status"] == "paused" and request(parked)["last_checked"] is None
+        assert request(parked + "/lifecycle", {"action": "archive"})["paused"]
         assert any(e["summary"] == "Check after private control" and e["outcome"] == "verified"
                    for e in request(history + "&session_id=new-profile")["events"])
         current = request(setup_path)
@@ -672,6 +728,8 @@ def run(tmp):
         resumed = request(setup_path, {**settings, "refresh_seconds": 300}, method="PUT")
         assert resumed["check_state"] == "active" and resumed["check_verified"]
         controlled = request(setup_path + "/acquire", {})["lease_id"]
+        request(lifecycle, {"action": "pause"}, status=409)
+        request(setup_path, {"label": "Busy"}, method="PATCH", status=409)
         request(setup_path, settings, method="PUT", status=409)
         request(setup_path + "/release", {}, lease=controlled)
         edited = request(setup_path, {**settings, "ready_selector": "main"}, method="PUT")
@@ -682,14 +740,54 @@ def run(tmp):
         request(setup_path + "/action", {"action": "read"}, lease=agent)
         assert request(setup_path)["last_checked"] is None
         request(setup_path + "/release", {}, lease=agent)
+        watched = {}
+        request("/watch/new-profile/ticket", {}, capture_headers=watched)
+        watch_key = cookie_ticket(watched, "sessions_watch")
+        assert request("/watch/new-profile/", watch_cookie=watch_key) == b"Watch viewer"
+        blocked.mkdir()
+        try:
+            request(lifecycle, {"action": "archive"}, status=500)
+            assert request(setup_path)["browser_running"] and not request(setup_path)["archived"]
+            assert request("/watch/new-profile/", watch_cookie=watch_key) == b"Watch viewer"
+        finally:
+            blocked.rmdir()
+        archived = request(lifecycle, {"action": "archive"})
+        assert archived["status"] == "archived" and not archived["browser_running"]
+        assert request(lifecycle, {"action": "archive"}) == archived
+        request("/watch/new-profile/", watch_cookie=watch_key, status=404)
+        request(lifecycle, {"action": "resume"}, status=423)
+        request(setup_path, settings, method="PUT", status=423)
+        request(setup_path, {"label": "Archived"}, method="PATCH", status=423)
+        request(setup_path + "/acquire", {"force": True}, status=423)
+        request(setup_path + "/thumbnail", status=423)
+        request(setup_path + "/watch", status=423)
+        request(setup_path + "/schedule/disable", {}, status=423)
+        session("/lifecycle", {"action": "pause"}, EDITOR, status=403)
+        assert session("/lifecycle", {"action": "pause"})["status"] == "paused"
+        session("/acquire", {}, READER, status=423)
+        assert session("", token=READER)["status"] == "paused"
     with running(env):
-        assert request(setup_path)["label"] == "Renamed"
+        assert request(setup_path)["status"] == "archived" and request(parked)["status"] == "archived"
+        assert request(setup_path)["label"] == "Renamed" and request(setup_path)["sign_in_state"] == "unknown"
+        assert request(lifecycle, {"action": "restore"})["status"] == "idle"
+        assert session("/lifecycle", {"action": "resume"})["status"] == "needs_sign_in"
+        acquired = session("/acquire", {}, READER)["lease_id"]
+        session("/release", {}, READER, acquired)
+        changes = request(history + "&session_id=new-profile&limit=200")["events"]
+        assert any(e["detail"] == "Pause session" and e["source"] == "gateway" and e["outcome"] == "succeeded" for e in changes)
+        assert any(e["summary"] == "Browser closed when session was archived" for e in changes)
+        assert any(e["detail"] == "Restore session" and e["actor"] == "operator" for e in changes)
         redirect = {**settings, "check_url": "https://example.org/redirect-away", "refresh_seconds": 300}
         request(setup_path, redirect, method="PUT")
         eventually(lambda: request(setup_path)["status"] == "needs_sign_in")
         latest = request(history + "&session_id=new-profile")["events"][0]
         assert latest["detail"] == "Check page ended on a different origin"
         assert "redirect-away" not in json.dumps(latest) and "other.example" not in json.dumps(latest)
+        restored = request(parked + "/lifecycle", {"action": "restore"})
+        assert restored["status"] == "paused" and restored["last_checked"] is None
+        assert restored["refresh_seconds"] == 30 and not restored["browser_running"]
+        assert request(parked + "/lifecycle", {"action": "resume"})["check_state"] == "active"
+        eventually(lambda: request(parked)["last_checked"] is not None)
     hook.shutdown()
     hook.server_close()
 

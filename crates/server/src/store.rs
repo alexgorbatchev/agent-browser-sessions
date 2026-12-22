@@ -124,6 +124,7 @@ impl Store {
                 drop(sessions);
                 let mut existing = handle.lock().await;
                 if existing.profile.url == profile.url {
+                    require_active(&existing.record)?;
                     return Ok((false, existing.view()));
                 }
             }
@@ -143,6 +144,11 @@ impl Store {
         Ok((true, view))
     }
     pub async fn get(&self, h: &HeaderMap, id: &str) -> Result<OwnedMutexGuard<Session>> {
+        let session = self.get_any(h, id).await?;
+        require_active(&session.record)?;
+        Ok(session)
+    }
+    pub async fn get_any(&self, h: &HeaderMap, id: &str) -> Result<OwnedMutexGuard<Session>> {
         let p = self.access.auth(h)?;
         let nf = || Error::new(StatusCode::NOT_FOUND, "profile unavailable");
         let handle = self
@@ -155,6 +161,15 @@ impl Store {
             .ok_or_else(nf)?;
         Ok(handle.lock_owned().await)
     }
+}
+fn require_active(record: &Record) -> Result<()> {
+    if record.archived {
+        return Err(Error::new(StatusCode::LOCKED, "session is archived"));
+    }
+    if record.paused {
+        return Err(Error::new(StatusCode::LOCKED, "session is paused"));
+    }
+    Ok(())
 }
 async fn load_thumbnail(path: &Path) -> Option<Thumbnail> {
     let bytes = tokio::fs::read(path).await.ok()?;

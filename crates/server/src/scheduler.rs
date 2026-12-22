@@ -28,11 +28,15 @@ pub async fn run(st: Shared) {
             let Ok(mut s) = handle.try_lock_owned() else {
                 continue;
             };
+            if s.record.stopped() {
+                continue;
+            }
             s.expire();
             s.prune_watch_tickets();
             if let (Some(endpoint), Some(event)) = (&hook, s.record.notification.clone())
                 && s.record.notify_after <= now()
                 && s.lease.is_none()
+                && !(s.record.check_after_resume && s.profile.refresh_seconds > 0)
             {
                 let endpoint = endpoint.clone();
                 let st = st.clone();
@@ -62,7 +66,7 @@ pub async fn run(st: Shared) {
                     let started = std::time::Instant::now();
                     let result = check(&st, &mut s).await;
                     let observed = now();
-                    s.record.last_checked = Some(observed);
+                    s.record.checked(observed);
                     s.record.error = matches!(result, Check::Unavailable);
                     let (outcome, detail) = match result {
                         Check::Matched => {

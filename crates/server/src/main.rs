@@ -37,7 +37,11 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
         .route("/api/audit", get(audit::list))
         .route("/api/sessions", get(list).post(create))
         .route("/api/provision", post(provision))
-        .route("/api/sessions/{id}", get(get_profile).put(edit_session))
+        .route(
+            "/api/sessions/{id}",
+            get(get_profile).put(edit_session).patch(edit_session),
+        )
+        .route("/api/sessions/{id}/lifecycle", post(lifecycle))
         .route("/api/sessions/{id}/schedule", post(setup_check))
         .route("/api/sessions/{id}/schedule/disable", post(disable_check))
         .route("/api/sessions/{id}/acquire", post(acquire))
@@ -67,8 +71,9 @@ fn routes(st: Shared, web: PathBuf, gateway: Option<gateway::Gateway>) -> Router
                 .route("/sign-in/api/sessions", get(list).post(create))
                 .route(
                     "/sign-in/api/sessions/{id}",
-                    get(get_profile).put(edit_session),
+                    get(get_profile).put(edit_session).patch(edit_session),
                 )
+                .route("/sign-in/api/sessions/{id}/lifecycle", post(lifecycle))
                 .route("/sign-in/api/sessions/{id}/thumbnail", get(thumbnail))
                 .route("/sign-in/api/sessions/{id}/takeover", post(takeover))
                 .route("/sign-in/api/sessions/{id}/renew", post(renew))

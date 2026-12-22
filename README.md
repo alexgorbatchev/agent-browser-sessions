@@ -120,6 +120,14 @@ With external auth configured, opening `/` loads the full operator dashboard dir
 
 Open a session and choose **Status → Edit session** as an operator while nobody controls the browser. Change the name, starting page, check page, selector or interval without replacing the profile. The ID and origin stay fixed. Leave the interval blank to pause scheduled checks. A new check target or selector clears the previous verification. Verify the selector against a signed-out browser with `enable-checks` before relying on it.
 
+**Status → Pause** closes the browser, disconnects viewers and suspends browser access, checks and sign-in alerts. The session stays on the dashboard and you can still edit it. **Resume** re-enables access and requests a fresh check if the schedule is enabled. The last result remains visible while verification is pending. Checks that were already disabled stay disabled. Some sites may require sign-in again after the browser closes.
+
+**Status → Archive** also moves the session off the main list. Open **Archive** beside the session count and choose a session to **Restore** it. A previously paused session stays paused. Both actions retain the profile, history and grants. Release any active control lease before changing status.
+
+Operators can use `edit ID --label "New name"` to rename a session without changing its other settings. Supply any combination of `--label`, `--url`, `--check-url`, `--ready-selector` and `--refresh-seconds`. An empty check URL selects the starting page. An interval of zero disables scheduled checks. The equivalent API request is `PATCH /api/sessions/ID` with only the fields to change, for example `{"label":"New name"}`. Set `check_url` to `null` to use the starting page.
+
+Use `pause ID`, `resume ID`, `archive ID` and `restore ID` with the CLI, or send `POST /api/sessions/ID/lifecycle` with an action such as `{"action":"pause"}`. The CLI and API list all sessions in scope, including archived ones. **Activity → Sign-in history** shows status changes and browser closures alongside the checks.
+
 ## Activity history
 
 Each session card shows **Last accessed** and **Last refreshed** in the browser's local time. Access includes taking control, using the browser, and connecting a viewer. Refresh time records a completed scheduled check or a reload during sign-in verification or private handoff. A dash means no timestamp was recorded. The session list API returns the two timestamps as Unix seconds or `null`.

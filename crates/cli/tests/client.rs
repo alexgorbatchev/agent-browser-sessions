@@ -104,7 +104,8 @@ fn mock_service(
             let mut reader = BufReader::new(&mut stream);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            let method = if body.is_some() { "POST" } else { "GET" };
+            let default_method = if body.is_some() { "POST" } else { "GET" };
+            let (method, path) = path.split_once(' ').unwrap_or((default_method, path));
             assert_eq!(line.trim(), format!("{method} {path} HTTP/1.1"));
             let mut headers = String::new();
             loop {
@@ -886,6 +887,92 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
     );
     drop(input);
     assert!(child.wait().unwrap().success());
+    worker.join().unwrap();
+}
+
+#[test]
+fn edits_send_only_selected_settings_and_can_clear_check_fields() {
+    let empty = cli().args(["edit", "orders"]).output().unwrap();
+    assert_eq!(empty.status.code(), Some(2));
+    let expected = [
+        (vec!["--label", "My orders"], json!({"label":"My orders"})),
+        (
+            vec![
+                "--url",
+                "https://example.org/",
+                "--check-url",
+                "https://example.org/me",
+                "--ready-selector",
+                ".account",
+                "--refresh-seconds",
+                "900",
+            ],
+            json!({"url":"https://example.org/","check_url":"https://example.org/me",
+                   "ready_selector":".account","refresh_seconds":900}),
+        ),
+        (
+            vec![
+                "--check-url",
+                "",
+                "--ready-selector",
+                "",
+                "--refresh-seconds",
+                "0",
+            ],
+            json!({"check_url":null,"ready_selector":"","refresh_seconds":0}),
+        ),
+    ];
+    let (base, worker) = mock_service(expected.clone().into_iter().map(|(_, body)| {
+        (
+            "PATCH /api/sessions/orders",
+            Some(body),
+            false,
+            200,
+            json!({"id":"orders"}),
+        )
+    }));
+    for (args, _) in expected {
+        let output = scoped_cli(&base)
+            .args(["edit", "orders"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["id"],
+            "orders"
+        );
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn operator_can_change_session_status_without_a_lease() {
+    let changes = [
+        ("pause", "paused"),
+        ("archive", "archived"),
+        ("restore", "paused"),
+        ("resume", "idle"),
+    ];
+    let (base, worker) = mock_service(changes.into_iter().map(|(action, status)| {
+        (
+            "/api/sessions/orders/lifecycle",
+            Some(json!({"action":action})),
+            false,
+            200,
+            json!({"status":status}),
+        )
+    }));
+    for (action, status) in changes {
+        let output = scoped_cli(&base).args([action, "orders"]).output().unwrap();
+        assert!(output.status.success());
+        let session: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(session["status"], status);
+    }
     worker.join().unwrap();
 }
 

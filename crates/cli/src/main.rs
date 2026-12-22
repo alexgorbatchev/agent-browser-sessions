@@ -25,6 +25,31 @@ struct Cli {
     command: Operation,
 }
 
+#[derive(clap::Args, serde::Serialize)]
+#[group(required = true, multiple = true)]
+struct Edits {
+    /// New account name.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// Starting page on the original site.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    /// Page to check on the same site. Pass an empty string to use the starting page.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_url: Option<String>,
+    /// Signed-in CSS selector. Use an empty string to clear it with checks off.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ready_selector: Option<String>,
+    /// Check interval in seconds (at least 30, or 0 to disable).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_seconds: Option<u64>,
+}
+
 #[derive(Subcommand)]
 enum Operation {
     /// List accessible browser profiles and their current status.
@@ -45,6 +70,36 @@ enum Operation {
     },
     /// Inspect a single session.
     Inspect { id: String },
+    /// Change one or more settings on an existing session (operator).
+    ///
+    /// Supply at least one setting. Omitted settings keep their current values.
+    #[command(override_usage = "agent-browser-sessions edit <ID> [OPTIONS]")]
+    Edit {
+        /// Session ID shown by the list command.
+        id: String,
+        #[command(flatten)]
+        settings: Edits,
+    },
+    /// Close the browser and suspend access, checks and alerts (operator).
+    Pause {
+        /// Session ID shown by the list command.
+        id: String,
+    },
+    /// Re-enable a paused session (operator).
+    Resume {
+        /// Session ID shown by the list command.
+        id: String,
+    },
+    /// Stop a session and move it to the dashboard archive (operator).
+    Archive {
+        /// Session ID shown by the list command.
+        id: String,
+    },
+    /// Return an archived session to its previous state (operator).
+    Restore {
+        /// Session ID shown by the list command.
+        id: String,
+    },
     /// Register a browser profile (operator).
     Create {
         id: String,
@@ -202,6 +257,28 @@ struct Service {
 }
 
 impl Service {
+    fn edit(&self, id: &str, settings: Edits) -> Result<Value> {
+        let mut patch = serde_json::to_value(settings)?;
+        if patch["check_url"] == "" {
+            patch["check_url"] = Value::Null;
+        }
+        let url = endpoint(&self.base, &["api", "sessions", id])?;
+        let response = self
+            .http
+            .patch(url.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(patch)?;
+        Self::read_response(response)
+    }
+
+    fn lifecycle(&self, id: &str, action: &str) -> Result<Value> {
+        self.request(
+            &["api", "sessions", id, "lifecycle"],
+            Some(json!({"action": action})),
+            false,
+        )
+    }
+
     fn connect(base: Url) -> Result<Self> {
         let token = env::var("BROWSER_SESSIONS_TOKEN")
             .ok()
@@ -269,7 +346,7 @@ impl Service {
 
     fn send_url(&self, url: Url, body: Option<Value>, lease: Option<&str>) -> Result<Value> {
         let auth = format!("Bearer {}", self.token);
-        let mut response = if let Some(payload) = body {
+        let response = if let Some(payload) = body {
             let mut req = self.http.post(url.as_str()).header("Authorization", auth);
             if let Some(lease) = lease {
                 req = req.header("X-Session-Lease", lease);
@@ -281,6 +358,10 @@ impl Service {
                 .header("Authorization", auth)
                 .call()?
         };
+        Self::read_response(response)
+    }
+
+    fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<Value> {
         let status = response.status();
         if !status.is_success() {
             let reason = response
@@ -315,6 +396,11 @@ impl Operation {
             } => service.audit(id, category, before, limit),
             Self::List => service.request(&["api", "sessions"], None, false),
             Self::Inspect { id } => service.request(&["api", "sessions", &id], None, false),
+            Self::Edit { id, settings } => service.edit(&id, settings),
+            Self::Pause { id } => service.lifecycle(&id, "pause"),
+            Self::Resume { id } => service.lifecycle(&id, "resume"),
+            Self::Archive { id } => service.lifecycle(&id, "archive"),
+            Self::Restore { id } => service.lifecycle(&id, "restore"),
             Self::Provision { id, label, url } => service.request(
                 &["api", "provision"],
                 Some(json!({"id":id,"label":label,"url":url.as_str()})),

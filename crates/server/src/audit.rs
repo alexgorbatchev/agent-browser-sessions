@@ -38,8 +38,11 @@ impl Operation {
             ("/api/provision", &Method::POST) => {
                 ("provision", "Provision session", "session", false)
             }
-            ("/api/sessions/{id}", &Method::PUT) => {
+            ("/api/sessions/{id}", &Method::PUT | &Method::PATCH) => {
                 ("edit_session", "Edit session settings", "session", false)
+            }
+            ("/api/sessions/{id}/lifecycle", &Method::POST) => {
+                ("lifecycle", "Change session status", "session", false)
             }
             ("/api/sessions/{id}", &Method::GET) => {
                 ("read", "Read session status", "session", true)
@@ -533,7 +536,7 @@ pub async fn list(
                 Category::Access => sql.push_str(" AND category = 'access'"),
                 Category::SignIn => sql.push_str(
                     " AND (category = 'sign_in'
-                        OR json_extract(entry, '$.action') IN ('takeover', 'abandon', 'enable_checks', 'disable_checks', 'edit_session')
+                        OR json_extract(entry, '$.action') IN ('takeover', 'abandon', 'enable_checks', 'disable_checks', 'edit_session', 'lifecycle')
                         OR (json_extract(entry, '$.action') = 'release' AND json_extract(entry, '$.actor_role') = 'operator')
                         OR json_extract(entry, '$.detail') IN ('Request private sign-in', 'Read page with signed-in element'))"
                 ),

@@ -44,7 +44,7 @@ async function fixture(t, {
   });
   const sessions = structuredClone(initial);
   const state = {
-    commands: [], thumbnails: [], watchStarts: [], desktopLoads: 0, watchLoads: 0,
+    commands: [], changes: [], thumbnails: [], watchStarts: [], desktopLoads: 0, watchLoads: 0,
     badList: false, blockedRelease: false, revoked: false, lease: null, watchTicket: null,
     auditRequests: [], auditError: 0, auditPage: {events: [], next_before: null},
     renewals: 0, takeovers: 0, badAuth: false, releaseResult: null,
@@ -113,11 +113,30 @@ async function fixture(t, {
       path.match(/^\/api\/sessions\/([^/]+)(?:\/([\w-]+))?$/) ?? [];
     const session = sessions.find(s => s.id === id);
     if (!session) return route.fulfill({status: 404, json: {}});
-    if (!op && request.method() === "PUT") {
+    if (!op && request.method() === "PATCH") {
+      assert.ok(Object.keys(request.postDataJSON()).length > 0);
+      assert.equal(role, "operator");
       if (session.control_mode !== "none") return route.fulfill({status: 409, json: {error: "Session busy"}});
       Object.assign(session, request.postDataJSON());
     }
     if (!op) return route.fulfill({json: session});
+    if (op === "lifecycle") {
+      assert.equal(request.method(), "POST");
+      assert.equal(role, "operator");
+      const {action} = request.postDataJSON();
+      state.changes.push({id, action, viaGateway});
+      if (session.control_mode !== "none" || state.changeConflict) {
+        return route.fulfill({status: 409, json: {error: "Session busy"}});
+      }
+      if (action === "pause" || action === "resume") session.paused = action === "pause";
+      if (action === "archive" || action === "restore") session.archived = action === "archive";
+      session.status = session.archived ? "archived" : session.paused ? "paused" : "idle";
+      session.browser_running = false;
+      session.check_state = !session.ready_selector ? "unconfigured" :
+        session.archived || session.paused || !session.refresh_seconds ? "paused" : "active";
+      state.watchTicket = null;
+      return route.fulfill({json: session});
+    }
     if (op === "thumbnail") {
       state.thumbnails.push(id);
       if (session.status === "private" || (session.status === "needs_sign_in" && role !== "operator"))
@@ -945,6 +964,145 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
   const activeNav = await page.locator("#mobile-bar").boundingBox();
   assert.ok(activeHeader.height <= 56, `expected single-row compact mobile toolbar, got ${activeHeader.height}`);
   assert.ok(activeHeader.height + activeNav.height <= 104, `expected compact total mobile chrome, got ${activeHeader.height + activeNav.height}`);
+});
+
+test("operators pause, archive, restore and resume without losing the check or history", async t => {
+  const profile = {...profiles[0], status: "idle", control_mode: "none", controller: null, check_state: "active"};
+  const {page, sessions, state, connect} = await fixture(t, {initial: [profile]});
+  await connect();
+  await page.locator(".card").click();
+  await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
+  await page.getByRole("button", {name: "Status"}).click();
+  await page.getByText(/close the browser/).waitFor();
+  const pause = page.getByRole("button", {name: "Pause", exact: true});
+  state.changeConflict = true;
+  await pause.click();
+  await page.getByText("Session busy").waitFor();
+  assert.ok(await page.locator("#desktop").isVisible());
+  state.changeConflict = false;
+  await pause.click();
+  await page.getByRole("heading", {name: "Session paused"}).waitFor();
+  assert.equal(await page.locator("#notice").isVisible(), false);
+  assert.equal(await page.locator("#desktop").getAttribute("src"), null);
+  assert.equal(await page.locator("#control").isVisible(), false);
+  assert.equal(await page.locator("#stat-checks").textContent(), "Paused");
+  assert.match(await page.locator("#stat-last").textContent(), /Verified/);
+  const requests = state.thumbnails.length;
+  await page.getByRole("button", {name: "Archive"}).click();
+  await page.getByRole("heading", {name: "Session archived"}).waitFor();
+  await page.getByText(/stay paused when restored/).waitFor();
+  assert.equal(await page.locator("#edit-session").isVisible(), false);
+  await page.getByRole("link", {name: "All sessions"}).click();
+  await page.getByText("All sessions are archived.").waitFor();
+  assert.equal(await page.locator(".card").count(), 0);
+  await page.getByRole("link", {name: "Archive (1)"}).click();
+  await page.getByRole("heading", {name: "Archive", exact: true}).waitFor();
+  await page.reload();
+  await page.locator(".card").getByText("Archived", {exact: true}).waitFor();
+  await page.locator(".card").click();
+  await page.locator("#session-activity").click();
+  await page.getByLabel("Show").selectOption("sign_in");
+  await t.waitFor(() => assert.equal(state.auditRequests.at(-1)?.category, "sign_in"));
+  assert.equal(state.auditRequests.at(-1).session_id, profile.id);
+  await page.locator("#activity-back").click();
+  await page.getByRole("button", {name: "Restore session"}).click();
+  await page.getByRole("heading", {name: "Session paused"}).waitFor();
+  await page.getByRole("link", {name: "All sessions"}).click();
+  await page.locator(".card").getByText("Paused", {exact: true}).waitFor();
+  assert.equal(await page.locator("#show-archive").isVisible(), false);
+  assert.equal(state.thumbnails.length, requests);
+  assert.equal(state.watchStarts.length, 1);
+  await page.locator(".card").click();
+  await page.getByRole("button", {name: "Resume session"}).click();
+  await page.getByRole("heading", {name: "No active browser"}).waitFor();
+  await page.locator("#status-toggle").click();
+  assert.equal(await page.locator("#stat-checks").textContent(), "Active (every 15m)");
+  assert.equal(sessions[0].ready_selector, profile.ready_selector);
+  assert.deepEqual(state.changes.map(c => c.action), ["pause", "pause", "archive", "restore", "resume"]);
+  assert.equal(state.takeovers, 0);
+});
+
+test("gateway management respects active control and restores an enabled session", async t => {
+  const {page, state, sessions} = await fixture(t, {initial: profiles.slice(0, 2), gateway: true});
+  await page.setViewportSize({width: 390, height: 780});
+  await page.getByText("Active account").click();
+  await page.locator("#status-toggle").click();
+  await page.getByText("Release control before changing this session.").waitFor();
+  for (const id of ["edit-session", "pause-session", "archive-session"]) {
+    assert.ok(await page.locator("#" + id).isDisabled());
+  }
+  await page.getByRole("link", {name: "All sessions"}).click();
+  await page.getByText("Idle account").click();
+  await page.getByRole("heading", {name: "Idle account", level: 1}).waitFor();
+  assert.ok(await page.locator("#status-toggle span").isVisible());
+  const idleSummary = page.locator("#stage-meta");
+  const idleControl = page.locator("#stage-actions").getByRole("button", {name: "Take control"});
+  assert.ok(await idleSummary.isVisible());
+  assert.ok(await idleControl.isVisible());
+  await page.locator("#status-toggle").click();
+  assert.equal(await idleSummary.isVisible(), false);
+  assert.equal(await idleControl.isVisible(), false);
+  assert.ok(await page.getByRole("button", {name: "Take control"}).isVisible());
+  const name = await page.locator("#name").boundingBox();
+  const actions = await page.locator(".toolbar-actions").boundingBox();
+  assert.ok(name.width >= 65 && name.x + name.width <= actions.x);
+  await page.getByRole("button", {name: "Archive"}).click();
+  await page.getByRole("heading", {name: "Session archived"}).waitFor();
+  await page.getByRole("link", {name: "All sessions"}).click();
+  await page.locator("#summary").getByText("1 session", {exact: true}).waitFor();
+  await page.getByRole("searchbox").fill("Active");
+  await page.locator("#show-archive").click();
+  await page.locator(".card").filter({hasText: "Idle account"}).click();
+  await page.locator("#status-toggle").click();
+  await page.getByRole("button", {name: "Restore", exact: true}).click();
+  await page.getByRole("heading", {name: "No active browser"}).waitFor();
+  assert.equal(sessions[1].status, "idle");
+  assert.deepEqual(state.changes, ["archive", "restore"].map(action => ({id: "idle", action, viaGateway: true})));
+});
+
+test("paused sessions stay closed in sign-in links and agent dashboards", async t => {
+  const initial = [{...profiles[2], status: "paused", paused: true, browser_running: false}];
+  for (const options of [{role: "agent"}, {signIn: "protected"}]) {
+    const {page, state, connect} = await fixture(t, {initial, ...options});
+    if (!options.signIn) {
+      await connect();
+      await page.locator(".card").click();
+    }
+    await page.getByRole("heading", {name: "Session paused"}).waitFor();
+    await page.locator("#status-toggle").click();
+    for (const id of ["session-actions", "control", "reactivate"]) {
+      assert.equal(await page.locator("#" + id).isVisible(), false);
+    }
+    assert.equal(state.thumbnails.length + state.watchStarts.length + state.takeovers, 0);
+  }
+});
+
+test("renaming a session preserves schedule changes made while the editor is open", async t => {
+  const {page, connect, sessions} = await fixture(t, {initial: [profiles[1]]});
+  await connect();
+  await page.locator(".card").click();
+  await page.locator("#status-toggle").click();
+  const edit = page.getByRole("button", {name: "Edit session"});
+  const modal = page.getByRole("dialog");
+  await edit.click();
+  await modal.getByLabel("Account name").fill("Renamed");
+  Object.assign(sessions[0], {ready_selector: "#account", refresh_seconds: 900, check_url: "https://example.com/me"});
+  await modal.getByText("Save changes").click();
+  await modal.waitFor({state: "hidden"});
+  assert.equal(sessions[0].label, "Renamed");
+  assert.equal(sessions[0].refresh_seconds, 900);
+  assert.equal(sessions[0].ready_selector, "#account");
+  assert.equal(sessions[0].check_url, "https://example.com/me");
+  await page.locator("#name").getByText("Renamed").waitFor();
+  await edit.click();
+  for (const field of ["Interval in seconds", "Signed-in element", "Check page"]) {
+    await modal.getByLabel(field).fill("");
+  }
+  await modal.getByText("Save changes").click();
+  await modal.waitFor({state: "hidden"});
+  assert.equal(sessions[0].refresh_seconds, 0);
+  assert.equal(sessions[0].ready_selector, "");
+  assert.equal(sessions[0].check_url, null);
 });
 
 test("operators edit existing sessions and review sign-in observations", async t => {
