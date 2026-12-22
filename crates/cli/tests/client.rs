@@ -286,6 +286,92 @@ fn cli_profiles_and_account_checks_preserve_the_service_contract() {
 }
 
 #[test]
+fn browser_actions_preserve_wait_conditions_offsets_and_script_input() {
+    let site = "https://example.org/orders";
+    let actions = [
+        json!({"action":"navigate","url":site,"wait_selector":"main","wait_text":"Orders","timeout_ms":4000}),
+        json!({"action":"wait","selector":"h1","text":"Ready","timeout_ms":1250}),
+        json!({"action":"scroll","selector":"main","x":-10,"y":350}),
+        json!({"action":"eval","script":"return document.title;\n","timeout_ms":500}),
+    ];
+    let (base, worker) = mock_service(actions.into_iter().map(|body| {
+        (
+            "/api/sessions/orders/action",
+            Some(body),
+            true,
+            200,
+            json!({"ok":true}),
+        )
+    }));
+    for args in [
+        &[
+            "navigate",
+            "orders",
+            site,
+            "--wait-selector",
+            "main",
+            "--wait-text",
+            "Orders",
+            "--timeout-ms",
+            "4000",
+        ][..],
+        &[
+            "wait",
+            "orders",
+            "--selector",
+            "h1",
+            "--text",
+            "Ready",
+            "--timeout-ms",
+            "1250",
+        ],
+        &[
+            "scroll",
+            "orders",
+            "--selector",
+            "main",
+            "--x",
+            "-10",
+            "--y",
+            "350",
+        ],
+    ] {
+        let output = scoped_cli(&base).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+    }
+    let mut eval = scoped_cli(&base)
+        .args(["eval", "orders", "--timeout-ms", "500"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eval.stdin
+        .take()
+        .unwrap()
+        .write_all(b"return document.title;\n")
+        .unwrap();
+    assert!(eval.wait_with_output().unwrap().status.success());
+    worker.join().unwrap();
+}
+
+#[test]
+fn gateway_failure_without_service_message_uses_http_reason() {
+    let (base, worker) = mock_service([("/api/sessions/orders", None, false, 502, Value::Null)]);
+    let result = scoped_cli(&base)
+        .args(["inspect", "orders"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("HTTP 502: Bad Gateway")
+    );
+    worker.join().unwrap();
+}
+
+#[test]
 fn mcp_refuses_an_operator_token() {
     let (base, worker) =
         mock_service([("/api/whoami", None, false, 200, json!({"role":"operator"}))]);
