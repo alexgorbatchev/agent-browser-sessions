@@ -152,6 +152,15 @@ Programmatic access is enabled by default on new profiles; an operator can disab
 
 For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` and connect to `http://127.0.0.1:8081/mcp` with the same scoped bearer token. On a private container network, bind to the container interface with `--listen 0.0.0.0:8081` and add `--host NAME` for the private DNS name clients use. The server image includes the CLI and can run this command in a separate container. Use one bridge and scoped grant per trust boundary. Keep it on the private network or behind an HTTPS proxy. The operator opens sign-in links on the separate dashboard origin.
 
+# Development
+
+Install Rust, Just, Bun 1.4.5 and Node.js 24 with npm. Run `just setup` to fetch the locked dependencies and install Chromium. Docker Compose builds the dashboard and the broker in separate stages and needs no local JavaScript toolchain.
+
+- `just dashboard` opens the component workbench in Storybook. The dashboard uses the published workspace shadcn components and theme.
+- `just check` runs Rust checks, dashboard formatting and linting, type and unused-code checks, Storybook interactions and Playwright workflows. Use `just test-affected origin/main` for checks scoped to changed inputs.
+- `just browser-tests coverage` requires at least 90% line and function coverage across the dashboard's runtime TypeScript. It excludes stories, type declarations, build scripts and bundled dependencies.
+- `just build` builds release binaries and dashboard assets. Use `just dashboard build` to update just the static files served by a local broker.
+
 # Third-party notices
 
 The server image includes [Clearcote v0.1.0-pre.26](https://github.com/clearcotelabs/clearcote-browser/tree/v0.1.0-pre.26) (Chromium 151.0.7922.108 open build) under the [BSD 3-Clause License](https://github.com/clearcotelabs/clearcote-browser/blob/v0.1.0-pre.26/LICENSE).

@@ -1,0 +1,141 @@
+import {
+  Button,
+  ButtonLink,
+  Container,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Grid,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  PageHeader,
+  Spinner,
+  Stack,
+  Text,
+} from "@alexgorbatchev/shadcn";
+import { Activity, Archive, CircleAlert, Inbox, Plus, Search } from "lucide-react";
+import { useState } from "react";
+import { priorities } from "../format";
+import { SessionEditor } from "./SessionEditor";
+import { SessionCard } from "./SessionCard";
+import type { IPageProps } from "./types";
+
+export function SessionList({ client, state }: IPageProps) {
+  const [creating, setCreating] = useState(false);
+  const {
+    sessions,
+    role,
+    filter,
+    view: { isArchive },
+    hasLoaded,
+    listError,
+  } = state;
+  const group = sessions.filter((s) => (s.status === "archived") === isArchive);
+  const otherCount = sessions.length - group.length;
+  const search = filter.trim().toLowerCase();
+  const rows = group
+    .filter((s) => (s.label + " " + s.id).toLowerCase().includes(search))
+    .sort((a, b) => priorities[a.status] - priorities[b.status] || a.label.localeCompare(b.label));
+  const empty = group.length
+    ? "No matching sessions."
+    : isArchive
+      ? "No archived sessions."
+      : otherCount
+        ? "All sessions are archived."
+        : "No sessions connected.";
+  return (
+    <Container data-testid="SessionList" id="overview" render={<main />} width="xl" padding="panel">
+      <Stack gap="panel">
+        <PageHeader
+          title={isArchive ? "Archive" : "Sessions"}
+          actions={
+            <Stack direction="horizontal" wrap align="center" gap="control">
+              <ButtonLink variant="outline" href="#/activity" id="open-activity">
+                <Activity size={16} aria-hidden />
+                Activity
+              </ButtonLink>
+              {role === "operator" && !isArchive && (
+                <Button onClick={() => setCreating(true)}>
+                  <Plus size={16} aria-hidden />
+                  New session
+                </Button>
+              )}
+            </Stack>
+          }
+        />
+        <Stack direction="horizontal" align="center" wrap gap="panel-sm">
+          {group.length > 0 && (
+            <Stack grow>
+              <InputGroup>
+                <InputGroupAddon>
+                  <Search size={16} aria-hidden />
+                </InputGroupAddon>
+                <InputGroupInput
+                  type="search"
+                  id="filter"
+                  placeholder="Find a session"
+                  aria-label="Find a session"
+                  autoComplete="off"
+                  value={filter}
+                  onChange={(event) => client.filter(event.target.value)}
+                />
+              </InputGroup>
+            </Stack>
+          )}
+          {hasLoaded && (
+            <Text id="summary" tone="muted" aria-live="polite">
+              {group.length === 1 ? "1 session" : group.length + " sessions"}
+            </Text>
+          )}
+          {(isArchive || otherCount > 0) && (
+            <ButtonLink
+              id="show-archive"
+              variant="ghost"
+              href={isArchive ? "#/" : "#/archive"}
+              onClick={() => client.filter("")}
+            >
+              <Archive size={16} aria-hidden />
+              {isArchive ? "All sessions" : "Archive (" + otherCount + ")"}
+            </ButtonLink>
+          )}
+        </Stack>
+        {!hasLoaded && !listError && (
+          <Stack role="status" direction="horizontal" align="center" justify="center" padding="section" gap="control">
+            <Spinner aria-hidden />
+            <Text>{isArchive ? "Loading archive…" : "Loading sessions…"}</Text>
+          </Stack>
+        )}
+        {!hasLoaded && listError && (
+          <Empty role="alert">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <CircleAlert aria-hidden />
+              </EmptyMedia>
+              <EmptyTitle>{isArchive ? "Couldn’t load the archive" : "Couldn’t load sessions"}</EmptyTitle>
+              <EmptyDescription>{listError}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+        {hasLoaded && !listError && !rows.length && (
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Inbox aria-hidden />
+              </EmptyMedia>
+              <EmptyDescription role="status">{empty}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+        <Grid minColumnWidth="lg" align="start" id="cards">
+          {rows.map((session) => (
+            <SessionCard key={session.id} session={session} role={role} client={client} canPreview={!listError} />
+          ))}
+        </Grid>
+        {creating && <SessionEditor client={client} onClose={() => setCreating(false)} />}
+      </Stack>
+    </Container>
+  );
+}

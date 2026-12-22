@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test dashboard.test.js",
-    "coverage": "DASHBOARD_COVERAGE=1 node --test dashboard.test.js"
+    "test": "just test",
+    "coverage": "just coverage"
   },
   "devDependencies": {
     "istanbul-lib-coverage": "3.2.2",

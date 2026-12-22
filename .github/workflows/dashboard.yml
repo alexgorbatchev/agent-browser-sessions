@@ -1,0 +1,77 @@
+name: Dashboard
+
+on:
+  pull_request:
+    paths: &dashboard
+      - .github/workflows/dashboard.yml
+      - dashboard/**
+      - tests/dashboard/**
+      - web/**
+      - justfile
+  push:
+    branches: [main]
+    paths: *dashboard
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      options: --init --ipc=host
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare checkout and Bun installer
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          apt-get update
+          apt-get install --yes --no-install-recommends unzip
+      - uses: oven-sh/setup-bun@v2
+        id: bun
+        with:
+          bun-version-file: dashboard/package.json
+      - uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ steps.bun.outputs.bun-version }}-${{ hashFiles('dashboard/bun.lock') }}
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: '1.59.0'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tests/dashboard/package-lock.json
+      - name: Install dependencies
+        run: |
+          just dashboard setup
+          just browser-tests setup
+      - name: Check formatting, lint, types and unused code
+        run: |
+          just --fmt --check
+          just --justfile dashboard/justfile --fmt --check
+          just --justfile tests/dashboard/justfile --fmt --check
+          just dashboard static
+      - name: Run affected stories and browser coverage
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: just test-affected "$BASE" ui coverage
+      - name: Run all stories and browser coverage
+        if: github.event_name == 'push'
+        run: |
+          just dashboard test
+          just browser-tests coverage

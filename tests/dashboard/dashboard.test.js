@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {after, before, test} from "node:test";
-import {readFile} from "node:fs/promises";
+import {glob, readFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import {chromium} from "playwright";
 import coverage from "istanbul-lib-coverage";
@@ -9,10 +9,19 @@ import v8toIstanbul from "v8-to-istanbul";
 let browser;
 const measure = process.env.DASHBOARD_COVERAGE === "1";
 const map = coverage.createCoverageMap({});
+const output = process.env.DASHBOARD_OUT ?? fileURLToPath(new URL("../../web", import.meta.url));
+const sourceMap = measure ? JSON.parse(await readFile(output + "/dashboard.js.map")) : null;
+const dashboard = fileURLToPath(new URL("../../dashboard/", import.meta.url));
 before(async () => { browser = await chromium.launch(); });
 after(async () => {
   await browser?.close();
   if (!measure) return;
+  const sources = [];
+  for await (const path of glob("src/**/*.{ts,tsx}", {cwd: dashboard, exclude: ["**/stories/**", "**/types.ts"]})) {
+    sources.push(dashboard + path);
+  }
+  assert.ok(sources.length > 0);
+  assert.deepEqual(map.files().sort(), sources.sort());
   const metrics = map.getCoverageSummary().toJSON();
   for (const key of ["lines", "functions"]) {
     const {total, pct} = metrics[key];
@@ -21,12 +30,24 @@ after(async () => {
   }
 });
 
+async function frameReceivesInput(page) {
+  return page.locator("#desktop").evaluate(frame => {
+    const box = frame.getBoundingClientRect();
+    return document.elementFromPoint(innerWidth / 2, box.y + 20) === frame;
+  });
+}
+
 async function fixture(t, {
   role = "operator", initial = [], signIn = "", gateway = Boolean(signIn), timezoneId,
   onTakeover, clock = false,
 } = {}) {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}, timezoneId});
   const page = await context.newPage();
+  const violations = [];
+  await page.exposeFunction("reportViolation", directive => violations.push(directive));
+  await page.addInitScript(() => {
+    if (self === top) addEventListener("securitypolicyviolation", e => window.reportViolation(e.effectiveDirective));
+  });
   if (clock) await page.clock.install();
   if (measure) await page.coverage.startJSCoverage({resetOnNavigation: false});
   t.after(async () => {
@@ -34,13 +55,17 @@ async function fixture(t, {
       if (!measure) return;
       for (const entry of await page.coverage.stopJSCoverage()) {
         if (new URL(entry.url, "http://dashboard.test").pathname !== "/dashboard.js") continue;
-        const path = fileURLToPath(new URL("../../web/dashboard.js", import.meta.url));
-        const converter = v8toIstanbul(path, 0, {source: entry.source});
+        const converter = v8toIstanbul(dashboard + "dashboard.js", 0, {
+          source: entry.source, sourceMap: {sourcemap: sourceMap},
+        }, path => !path.startsWith("src/") && !path.startsWith(dashboard + "src/"));
         await converter.load();
         converter.applyCoverage(entry.functions);
         map.merge(converter.toIstanbul());
       }
-    } finally { await context.close(); }
+    } finally {
+      await context.close();
+      assert.deepEqual(violations, [], "Dashboard must work under the broker's content security policy");
+    }
   });
   const sessions = structuredClone(initial);
   const state = {
@@ -56,10 +81,17 @@ async function fixture(t, {
     const viaGateway = rawPath.startsWith("/sign-in/api/") || rawPath.startsWith("/sign-in/watch/");
     if (viaGateway && !gateway) return route.fulfill({status: 404, json: {}});
     const path = viaGateway ? rawPath.slice("/sign-in".length) : rawPath;
+    if (/^\/fonts\/(index\.css|files\/[\w-]+\.woff2)$/.test(path)) {
+      return route.fulfill({body: await readFile(output + path), contentType: path.endsWith(".css") ? "text/css" : "font/woff2"});
+    }
     const asset = ({"/": "index.html", ["/sign-in/" + signIn]: "index.html", "/dashboard.css": "dashboard.css", "/dashboard.js": "dashboard.js"})[path];
     if (asset) {
       const type = asset.endsWith("html") ? "text/html" : asset.endsWith("css") ? "text/css" : "application/javascript";
-      return route.fulfill({body: await readFile(new URL("../../web/" + asset, import.meta.url)), contentType: type});
+      const file = asset === "index.html" ? new URL("../../web/index.html", import.meta.url) : output + path;
+      const headers = asset === "index.html" ? {
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      } : {};
+      return route.fulfill({body: await readFile(file), contentType: type, headers});
     }
     if (path.startsWith("/desktop/")) {
       assert.equal(request.headers().authorization, undefined);
@@ -105,6 +137,7 @@ async function fixture(t, {
         });
         return route.fulfill({json: item});
       }
+      await state.waitForList;
       if (state.badList) return route.fulfill({status: 503, json: {error: "Try again later"}});
       return route.fulfill({json: sessions});
     }
@@ -222,6 +255,55 @@ const profiles = [
   },
 ];
 
+test("the first session request distinguishes loading, an unavailable service and a confirmed empty list", async t => {
+  const {page, state, connect} = await fixture(t, {clock: true});
+  const first = Promise.withResolvers();
+  state.waitForList = first.promise;
+  state.badList = true;
+  await connect();
+  await page.getByText("Loading sessions…", {exact: true}).waitFor({timeout: 2500});
+  assert.equal(await page.getByText("No sessions connected.").count(), 0);
+  assert.equal(await page.locator("#summary").count(), 0);
+  first.resolve();
+  const alert = page.getByRole("alert");
+  await alert.getByText("Couldn’t load sessions").waitFor();
+  assert.match(await alert.textContent(), /503.*Retrying automatically/);
+  assert.equal(await page.getByText("Try again later").count(), 0);
+  assert.equal(await page.getByText("Loading sessions…").count(), 0);
+  assert.equal(await page.getByText("No sessions connected.").count(), 0);
+  state.badList = false;
+  await page.clock.fastForward(1100);
+  await page.getByText("No sessions connected.").waitFor();
+  assert.equal(await page.getByText("Loading sessions…").count(), 0);
+});
+
+test("a new session shows loading while the list catches up and recovers from a failed refresh", async t => {
+  const {page, state, connect} = await fixture(t, {clock: true});
+  await connect();
+  await page.getByText("No sessions connected.").waitFor();
+  const first = Promise.withResolvers();
+  state.waitForList = first.promise;
+  state.badList = true;
+  await page.getByRole("button", {name: "New session"}).click();
+  await page.getByLabel("Account name").fill("New browser");
+  await page.getByLabel("Session ID").fill("new-browser");
+  await page.getByLabel("Starting page").fill("https://example.com");
+  await page.getByRole("button", {name: "Create session"}).click();
+  const title = page.locator("#stage-title");
+  await title.waitFor();
+  assert.equal(await title.textContent(), "Loading session…");
+  first.resolve();
+  await page.getByRole("alert").filter({hasText: /503.*Retrying automatically/}).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.equal(await page.getByText("Try again later").count(), 0);
+  assert.equal(await title.textContent(), "Session unavailable");
+  assert.equal(await page.getByLabel("Connecting").count(), 0);
+  state.badList = false;
+  await page.clock.fastForward(1100);
+  await page.getByRole("heading", {name: "New browser"}).waitFor();
+  assert.equal(await title.textContent(), "No active browser");
+});
+
 test("session cards show access and refresh times in the browser's local time and update on polling", async t => {
   const access = "2026-01-02T07:05:00.000Z";
   const refresh = "2026-07-05T07:07:00.000Z";
@@ -241,6 +323,22 @@ test("session cards show access and refresh times in the browser's local time an
   assert.equal(await updated.getAttribute("datetime"), refresh);
   assert.equal(await card.getByText("—", {exact: true}).filter({visible: true}).count(), 0);
   assert.equal(await card.getByText("2026-01-01 23:05").count(), 1);
+});
+
+test("session screenshots fill their card without cropping on desktop and mobile", async t => {
+  const {page, connect} = await fixture(t, {initial: profiles});
+  await connect();
+  const preview = page.getByRole("link").filter({hasText: "Active account"}).locator("img");
+  await preview.waitFor();
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({width, height: 844});
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, {timeout: 2000});
+    const size = await preview.evaluate(image => ({
+      width: image.clientWidth, height: image.clientHeight, ratio: image.naturalWidth / image.naturalHeight,
+    }));
+    assert.ok(size.width >= Math.min(300, width - 80), `unreadable ${size.width}px preview at ${width}px`);
+    assert.ok(Math.abs(size.width / size.height - size.ratio) < 0.03);
+  }
 });
 
 test("operator previews a session awaiting sign-in, watches live via full-viewport Selkies, and loses previews during private control", async t => {
@@ -264,13 +362,13 @@ test("operator previews a session awaiting sign-in, watches live via full-viewpo
   await page.getByRole("searchbox").fill("unknown");
   await page.getByText("No matching sessions.").waitFor();
   await page.getByRole("searchbox").fill("Active");
-  await page.locator(".card img").waitFor();
+  await page.getByTestId("SessionCard").locator("img").waitFor();
   sessions[0].status = "private";
   await page.getByText("Locked in private control").waitFor();
-  assert.equal(await page.locator(".card img").count(), 0);
+  assert.equal(await page.getByTestId("SessionCard").locator("img").count(), 0);
   await page.getByRole("button", {name: "Disconnect"}).click();
   await page.getByLabel("Browser sessions access token").waitFor();
-  assert.equal(await page.locator(".card").count(), 0);
+  assert.equal(await page.getByTestId("SessionCard").count(), 0);
 });
 
 test("agent watches on mobile via read-only Selkies while operator controls and private sign-in remain unavailable", async t => {
@@ -294,12 +392,12 @@ test("agent watches on mobile via read-only Selkies while operator controls and 
   await page.getByRole("button", {name: "Full size"}).click();
   assert.equal((await page.locator("#desktop").boundingBox()).width, 1280);
   assert.equal(await page.getByRole("button", {name: "Pan", exact: true}).count(), 0);
-  const left = await page.locator("#stage").evaluate(stage => stage.scrollLeft);
+  const left = await page.locator('#stage [data-slot="scroll-area-viewport"]').evaluate(stage => stage.scrollLeft);
   await page.keyboard.press("ArrowRight");
-  await t.waitFor(async () => assert.ok(await page.locator("#stage").evaluate(
+  await t.waitFor(async () => assert.ok(await page.locator('#stage [data-slot="scroll-area-viewport"]').evaluate(
     (stage, previousLeft) => stage.scrollLeft > previousLeft, left,
   )));
-  assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "none");
+  assert.equal(await frameReceivesInput(page), false);
   await page.getByRole("button", {name: "Fit"}).click();
   assert.equal((await page.locator("#desktop").boundingBox()).width, 390);
   assert.equal(await page.getByRole("button", {name: "Pan"}).count(), 0);
@@ -337,9 +435,9 @@ test("operator creates a profile, explicitly takes, reconnects, and releases con
   await page.setViewportSize({width: 390, height: 844});
   await page.getByRole("button", {name: "Full size"}).click();
   await page.getByRole("button", {name: "Pan", exact: true}).click();
-  assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "none");
+  assert.equal(await frameReceivesInput(page), false);
   await page.getByRole("button", {name: "Interact", exact: true}).click();
-  assert.equal(await page.locator("#desktop").evaluate(frame => getComputedStyle(frame).pointerEvents), "auto");
+  assert.equal(await frameReceivesInput(page), true);
   assert.ok((await page.locator("#control").boundingBox()).height >= 44);
   await page.setViewportSize({width: 1280, height: 800});
   await page.getByRole("button", {name: "Reconnect"}).click();
@@ -368,14 +466,16 @@ test("recovers previews after a service interruption and disconnects a revoked a
   const activePreview = page.getByRole("link").filter({hasText: "Active account"}).locator("img");
   await activePreview.waitFor();
   state.badList = true;
-  await page.getByText("Try again later").waitFor();
-  assert.equal(await page.locator(".card img").count(), 0);
+  await page.getByText("Couldn’t refresh sessions").waitFor();
+  assert.equal(await page.getByTestId("SessionCard").count(), profiles.length);
+  assert.equal(await page.getByText("Loading sessions…").count(), 0);
+  assert.equal(await page.getByTestId("SessionCard").locator("img").count(), 0);
   state.badList = false;
   await activePreview.waitFor();
-  assert.equal(await page.getByText("Try again later").count(), 0);
+  assert.equal(await page.getByText("Couldn’t refresh sessions").count(), 0);
   state.revoked = true;
   await page.getByRole("heading", {name: "Connect"}).waitFor();
-  assert.equal(await page.locator(".card").count(), 0);
+  assert.equal(await page.getByTestId("SessionCard").count(), 0);
 });
 
 test("renews control and watch streams without reloading and shows explicit expired-control state", async t => {
@@ -413,7 +513,7 @@ test("reload restores the filter and watch view until explicit disconnect from d
   await page.reload();
   await active.waitFor();
   assert.equal(await filter.inputValue(), "Active");
-  assert.equal(await page.locator(".card").count(), 1);
+  assert.equal(await page.getByTestId("SessionCard").count(), 1);
   await active.click();
   await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
   assert.equal(state.takeovers, 0);
@@ -529,7 +629,7 @@ test("private sign-in times out and relinquishes a late grant without opening th
   assert.equal(state.desktopLoads, 0);
 });
 
-test("center Open sign-in immediately replaces both buttons and handles a failed connection", async t => {
+test("center Open sign-in immediately replaces the action and handles a failed connection", async t => {
   const opening = Promise.withResolvers();
   const {page, state, sessions} = await fixture(t, {
     signIn: "protected", initial: [profiles[2]],
@@ -701,7 +801,8 @@ test("reads global and per-session activity with filtering, paging and recovery"
     ],
     next_before: 5,
   };
-  await activity.getByLabel("Show").selectOption("access");
+  await activity.getByRole("combobox", {name: "Show"}).click();
+  await page.getByRole("option", {name: "Access history"}).click();
   await activity.getByText("Browser action · Fill field").waitFor();
   await activity.getByText("This grant permits observation only.").waitFor();
   await activity.getByText("4 requests · Last at 13:27:00").waitFor();
@@ -864,7 +965,7 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
   await page.getByRole("heading", {name: "Expiration Month"}).waitFor();
   await page.getByRole("option", {name: "02 - February"}).click();
   await t.waitFor(() => assert.ok(wsEvents.some(e => e.type === "select" && e.indices[0] === 1)));
-  assert.equal(await page.locator("#mobile-select-sheet").evaluate(d => d.open), false);
+  await page.getByRole("dialog", {name: "Expiration Month"}).waitFor({state: "hidden"});
 
   await page.mouse.click(canvasBox.x + 120, canvasBox.y + 360);
   await page.getByRole("heading", {name: "Extras"}).waitFor();
@@ -954,13 +1055,13 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
   await page.getByRole("button", {name: "Done signing in"}).click();
   await page.getByRole("heading", {name: "Control handed back · No validated check"}).waitFor();
   assert.equal(await page.locator("#mobile-stage").isVisible(), false);
-  const handbackHeader = await page.locator(".toolbar").boundingBox();
+  const handbackHeader = await page.locator("#viewer-toolbar").boundingBox();
   assert.ok(handbackHeader.height <= 56, `expected single-row compact handback header, got ${handbackHeader.height}`);
   // Reopening control from a handed-back sign-in link works in one tap.
   await page.getByRole("button", {name: "Take control"}).click();
   await page.locator("#mobile-canvas").waitFor({state: "visible"});
   assert.equal(wsCount, 4);
-  const activeHeader = await page.locator(".toolbar").boundingBox();
+  const activeHeader = await page.locator("#viewer-toolbar").boundingBox();
   const activeNav = await page.locator("#mobile-bar").boundingBox();
   assert.ok(activeHeader.height <= 56, `expected single-row compact mobile toolbar, got ${activeHeader.height}`);
   assert.ok(activeHeader.height + activeNav.height <= 104, `expected compact total mobile chrome, got ${activeHeader.height + activeNav.height}`);
@@ -970,7 +1071,7 @@ test("operators pause, archive, restore and resume without losing the check or h
   const profile = {...profiles[0], status: "idle", control_mode: "none", controller: null, check_state: "active"};
   const {page, sessions, state, connect} = await fixture(t, {initial: [profile]});
   await connect();
-  await page.locator(".card").click();
+  await page.getByTestId("SessionCard").click();
   await page.frameLocator("#desktop").getByText("Read-only live browser").waitFor();
   await page.getByRole("button", {name: "Status"}).click();
   await page.getByText(/close the browser/).waitFor();
@@ -994,25 +1095,26 @@ test("operators pause, archive, restore and resume without losing the check or h
   assert.equal(await page.locator("#edit-session").isVisible(), false);
   await page.getByRole("link", {name: "All sessions"}).click();
   await page.getByText("All sessions are archived.").waitFor();
-  assert.equal(await page.locator(".card").count(), 0);
+  assert.equal(await page.getByTestId("SessionCard").count(), 0);
   await page.getByRole("link", {name: "Archive (1)"}).click();
   await page.getByRole("heading", {name: "Archive", exact: true}).waitFor();
   await page.reload();
-  await page.locator(".card").getByText("Archived", {exact: true}).waitFor();
-  await page.locator(".card").click();
+  await page.getByTestId("SessionCard").getByText("Archived", {exact: true}).waitFor();
+  await page.getByTestId("SessionCard").click();
   await page.locator("#session-activity").click();
-  await page.getByLabel("Show").selectOption("sign_in");
+  await page.getByRole("combobox", {name: "Show"}).click();
+  await page.getByRole("option", {name: "Sign-in history"}).click();
   await t.waitFor(() => assert.equal(state.auditRequests.at(-1)?.category, "sign_in"));
   assert.equal(state.auditRequests.at(-1).session_id, profile.id);
   await page.locator("#activity-back").click();
   await page.getByRole("button", {name: "Restore session"}).click();
   await page.getByRole("heading", {name: "Session paused"}).waitFor();
   await page.getByRole("link", {name: "All sessions"}).click();
-  await page.locator(".card").getByText("Paused", {exact: true}).waitFor();
+  await page.getByTestId("SessionCard").getByText("Paused", {exact: true}).waitFor();
   assert.equal(await page.locator("#show-archive").isVisible(), false);
   assert.equal(state.thumbnails.length, requests);
   assert.equal(state.watchStarts.length, 1);
-  await page.locator(".card").click();
+  await page.getByTestId("SessionCard").click();
   await page.getByRole("button", {name: "Resume session"}).click();
   await page.getByRole("heading", {name: "No active browser"}).waitFor();
   await page.locator("#status-toggle").click();
@@ -1044,7 +1146,7 @@ test("gateway management respects active control and restores an enabled session
   assert.equal(await idleControl.isVisible(), false);
   assert.ok(await page.getByRole("button", {name: "Take control"}).isVisible());
   const name = await page.locator("#name").boundingBox();
-  const actions = await page.locator(".toolbar-actions").boundingBox();
+  const actions = await page.locator("#viewer-actions").boundingBox();
   assert.ok(name.width >= 65 && name.x + name.width <= actions.x);
   await page.getByRole("button", {name: "Archive"}).click();
   await page.getByRole("heading", {name: "Session archived"}).waitFor();
@@ -1052,7 +1154,7 @@ test("gateway management respects active control and restores an enabled session
   await page.locator("#summary").getByText("1 session", {exact: true}).waitFor();
   await page.getByRole("searchbox").fill("Active");
   await page.locator("#show-archive").click();
-  await page.locator(".card").filter({hasText: "Idle account"}).click();
+  await page.getByTestId("SessionCard").filter({hasText: "Idle account"}).click();
   await page.locator("#status-toggle").click();
   await page.getByRole("button", {name: "Restore", exact: true}).click();
   await page.getByRole("heading", {name: "No active browser"}).waitFor();
@@ -1066,7 +1168,7 @@ test("paused sessions stay closed in sign-in links and agent dashboards", async 
     const {page, state, connect} = await fixture(t, {initial, ...options});
     if (!options.signIn) {
       await connect();
-      await page.locator(".card").click();
+      await page.getByTestId("SessionCard").click();
     }
     await page.getByRole("heading", {name: "Session paused"}).waitFor();
     await page.locator("#status-toggle").click();
@@ -1080,7 +1182,7 @@ test("paused sessions stay closed in sign-in links and agent dashboards", async 
 test("renaming a session preserves schedule changes made while the editor is open", async t => {
   const {page, connect, sessions} = await fixture(t, {initial: [profiles[1]]});
   await connect();
-  await page.locator(".card").click();
+  await page.getByTestId("SessionCard").click();
   await page.locator("#status-toggle").click();
   const edit = page.getByRole("button", {name: "Edit session"});
   const modal = page.getByRole("dialog");
@@ -1132,10 +1234,11 @@ test("operators edit existing sessions and review sign-in observations", async t
     outcome: "needs_sign_in", summary: "Scheduled sign-in check", detail: "Signed-in element was missing",
   }];
   await page.locator("#session-activity").click();
-  await page.locator("#activity-category").selectOption("sign_in");
+  await page.getByRole("combobox", {name: "Show"}).click();
+  await page.getByRole("option", {name: "Sign-in history"}).click();
   await page.getByText(/Signed-in element was missing/).waitFor();
   assert.equal(state.auditRequests.at(-1).category, "sign_in");
   assert.equal(state.auditRequests.at(-1).session_id, "idle");
   assert.match(await page.locator("#activity-events").innerText(), /2023-11-14 22:13:20/);
-  assert.equal(await page.locator(".activity-outcome").innerText(), "Sign-in required");
+  assert.equal(await page.getByTestId("Activity--outcome").innerText(), "Sign-in required");
 });

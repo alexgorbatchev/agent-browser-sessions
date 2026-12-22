@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "types": ["bun", "vite/client"]
+  },
+  "include": ["src", "scripts", ".storybook/**/*.ts", ".storybook/**/*.tsx", "*.ts"]
+}

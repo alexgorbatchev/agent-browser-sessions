@@ -1,0 +1,34 @@
+setup:
+    npm ci
+    npx playwright install chromium
+
+[default]
+[positional-arguments]
+test *args:
+    just _run test "$@"
+
+[positional-arguments]
+coverage *args:
+    just _run coverage "$@"
+
+[positional-arguments]
+_run mode *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ../../.tmp
+    output=$(mktemp -d "$PWD/../../.tmp/dashboard-test.XXXXXXXX")
+    trap 'rm -rf "$output"' EXIT
+    export DASHBOARD_OUT="$output"
+    flags=()
+    if [[ "$1" == coverage ]]; then
+        export DASHBOARD_COVERAGE=1
+        flags+=(--coverage)
+    fi
+    shift
+    just --justfile ../../justfile dashboard build "${flags[@]}"
+    node --test "$@" dashboard.test.js
+
+test-affected base="origin/main":
+    just --justfile ../../justfile test-affected {{ quote(base) }} browser-tests
+
+check: test

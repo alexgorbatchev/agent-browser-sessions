@@ -9,3 +9,9 @@
 /dist/
 *.sqlite-wal
 *.sqlite-shm
+
+/dashboard/node_modules/
+/dashboard/storybook-static/
+/web/dashboard.js
+/web/dashboard.css
+/web/fonts/

@@ -1,0 +1,49 @@
+set dotenv-load := false
+
+[default]
+run *args:
+    bun run storybook dev --no-open {{ args }}
+
+setup:
+    bun install --frozen-lockfile
+    bun run playwright install chromium
+
+fmt:
+    bun run --bun oxfmt --config oxfmt.config.ts .
+
+fmt-check:
+    bun run --bun oxfmt --config oxfmt.config.ts --check .
+
+lint:
+    bun run --bun oxlint --config oxlint.config.ts --deny-warnings .
+
+fix:
+    bun run --bun oxlint --config oxlint.config.ts --fix .
+    bun run --bun oxfmt --config oxfmt.config.ts .
+
+typecheck:
+    bun run tsc --noEmit
+
+unused:
+    bun run --bun ts-unused check tsconfig.json
+
+[positional-arguments]
+build *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ../.tmp
+    TMPDIR=$(mktemp -d "$PWD/../.tmp/dashboard-build.XXXXXXXX")
+    export TMPDIR
+    trap 'rm -rf "$TMPDIR"' EXIT
+    bun scripts/build.ts "$@"
+
+[positional-arguments]
+test *args:
+    bun run vitest run "$@"
+
+test-affected base="origin/main":
+    just --justfile ../justfile test-affected {{ quote(base) }} dashboard
+
+static: fmt-check lint typecheck unused
+
+check: static test

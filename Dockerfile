@@ -54,12 +54,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
         -o /tmp/clearcote-license \
     && echo "dbb2532099b5525f79fc8d0c0678ff6098370de7ee24e43e67879494121e8de1  /tmp/clearcote-license" | sha256sum -c -
 
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS dashboard
+WORKDIR /src/dashboard
+COPY dashboard/package.json dashboard/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY dashboard/tsconfig.json ./
+COPY dashboard/scripts/build.ts scripts/
+COPY dashboard/src/ src/
+RUN bun scripts/build.ts
+
 FROM rust:1.100-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY skills/ skills/
-COPY web/ web/
 RUN cargo build --locked --release --workspace
 
 FROM debian:trixie-slim AS browser
@@ -103,7 +111,6 @@ COPY --from=clearcote /opt/clearcote /opt/clearcote
 COPY --from=clearcote /tmp/clearcote-license /usr/share/doc/clearcote/LICENSE
 COPY distribution/chromium-policies.json /etc/chromium/policies/managed/sessions.json
 COPY distribution/chromium-policies.json /etc/opt/chrome/policies/managed/sessions.json
-COPY web/ /opt/sessions/web/
 RUN sed \
         -e 's|<dir>@FONTS_DIR@</dir>|<dir>/opt/clearcote/fonts</dir>\n  <dir>/usr/local/share/clearcote/fonts</dir>|' \
         -e 's|@CACHE_DIR@|/var/cache/clearcote-fontconfig|' \
@@ -111,6 +118,8 @@ RUN sed \
     && FONTCONFIG_FILE=/opt/clearcote/fonts/fonts.conf fc-cache -f \
     && chown -R sessions:sessions /var/cache/clearcote-fontconfig \
     && ln -s /opt/clearcote/chrome /usr/local/bin/chromium
+COPY web/index.html /opt/sessions/web/
+COPY --from=dashboard /src/web/ /opt/sessions/web/
 ENV SESSIONS_BIND=0.0.0.0:8080 \
     SESSIONS_CHROMIUM=/opt/clearcote/chrome \
     SESSIONS_DATA_DIR=/var/lib/sessions \
