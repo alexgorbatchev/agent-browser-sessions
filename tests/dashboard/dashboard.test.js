@@ -113,6 +113,10 @@ async function fixture(t, {
       path.match(/^\/api\/sessions\/([^/]+)(?:\/([\w-]+))?$/) ?? [];
     const session = sessions.find(s => s.id === id);
     if (!session) return route.fulfill({status: 404, json: {}});
+    if (!op && request.method() === "PUT") {
+      if (session.control_mode !== "none") return route.fulfill({status: 409, json: {error: "Session busy"}});
+      Object.assign(session, request.postDataJSON());
+    }
     if (!op) return route.fulfill({json: session});
     if (op === "thumbnail") {
       state.thumbnails.push(id);
@@ -260,6 +264,10 @@ test("agent watches on mobile via read-only Selkies while operator controls and 
   const box = await page.locator("#desktop").boundingBox();
   assert.deepEqual([box.width, box.x], [390, 0]);
   await viewer.click();
+  await page.locator("#status-toggle").click();
+  assert.equal(await page.locator("#edit-session").isVisible(), false);
+  assert.match(await page.locator("#stat-match").innerText(), /2023-11-/);
+  await page.locator("#status-toggle").click();
   assert.equal(state.commands.length, 0);
   assert.equal(state.takeovers, 0);
   assert.equal(await page.getByRole("button", {name: "Take control"}).count(), 0);
@@ -937,4 +945,39 @@ test("mobile private handoff streams a phone viewport with 1-finger scroll, smar
   const activeNav = await page.locator("#mobile-bar").boundingBox();
   assert.ok(activeHeader.height <= 56, `expected single-row compact mobile toolbar, got ${activeHeader.height}`);
   assert.ok(activeHeader.height + activeNav.height <= 104, `expected compact total mobile chrome, got ${activeHeader.height + activeNav.height}`);
+});
+
+test("operators edit existing sessions and review sign-in observations", async t => {
+  const {page, connect, state, sessions} = await fixture(t, {initial: [profiles[1]], timezoneId: "UTC"});
+  await connect();
+  await page.getByText("Idle account").first().click();
+  await page.locator("#status-toggle").click();
+  await page.getByRole("button", {name: "Edit session"}).click();
+  const modal = page.getByRole("dialog");
+  assert.equal(await modal.getByLabel("Session ID").isEditable(), false);
+  await modal.getByLabel("Account name").fill("Orders");
+  await modal.getByLabel("Interval in seconds").fill("300");
+  await modal.getByLabel("Signed-in element").fill("#account");
+  await modal.getByLabel("Check page").fill("https://example.com/orders");
+  sessions[0].control_mode = "agent";
+  await modal.getByText("Save changes").click();
+  await modal.getByText("Session busy").waitFor();
+  sessions[0].control_mode = "none";
+  await modal.getByText("Save changes").click();
+  await modal.waitFor({state: "hidden"});
+  assert.equal(sessions[0].label, "Orders");
+  assert.equal(sessions[0].refresh_seconds, 300);
+  assert.equal(sessions[0].check_url, "https://example.com/orders");
+  assert.equal(sessions[0].ready_selector, "#account");
+  state.auditPage.events = [{
+    timestamp: 1700000000, session_id: "idle", actor: "Broker", source: "scheduler",
+    outcome: "needs_sign_in", summary: "Scheduled sign-in check", detail: "Signed-in element was missing",
+  }];
+  await page.locator("#session-activity").click();
+  await page.locator("#activity-category").selectOption("sign_in");
+  await page.getByText(/Signed-in element was missing/).waitFor();
+  assert.equal(state.auditRequests.at(-1).category, "sign_in");
+  assert.equal(state.auditRequests.at(-1).session_id, "idle");
+  assert.match(await page.locator("#activity-events").innerText(), /2023-11-14 22:13:20/);
+  assert.equal(await page.locator(".activity-outcome").innerText(), "Sign-in required");
 });

@@ -5,11 +5,7 @@ use crate::{
     egress,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    net::SocketAddr,
-    path::Path,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -334,19 +330,22 @@ impl Session {
             .filter(|l| l.user == user && l.id == id)
             .ok_or_else(stale)
     }
-    pub async fn open(&mut self, dir: &Path, proxy: SocketAddr) -> anyhow::Result<&Browser> {
+    pub async fn open(&mut self, st: &crate::store::Store) -> anyhow::Result<&Browser> {
         self.last_used = Instant::now();
         if self.browser.as_mut().is_some_and(|b| !b.alive())
             && let Some(browser) = self.browser.take()
         {
             browser.close().await;
+            st.audit
+                .browser_event(&self.profile.id, "Previous browser was no longer running")
+                .await;
             self.opened_at = None;
             self.invalidate_thumb();
         }
         if self.browser.is_none() {
             let browser = Browser::launch_profile(
-                &dir.join("profiles").join(&self.profile.id),
-                proxy,
+                &st.dir.join("profiles").join(&self.profile.id),
+                st.proxy,
                 self.profile.programmatic,
             )
             .await?;
@@ -355,6 +354,9 @@ impl Session {
                 return Err(e);
             }
             self.browser = Some(browser);
+            st.audit
+                .browser_event(&self.profile.id, "Browser started")
+                .await;
             self.opened_at = Some(Instant::now());
             self.wake_captured = false;
             self.invalidate_thumb();
@@ -403,8 +405,6 @@ impl Session {
         let check_state = if self.profile.refresh_seconds > 0 {
             if self.lease.is_some() {
                 "paused_for_control"
-            } else if self.record.needs_sign_in {
-                "paused_for_sign_in"
             } else {
                 "active"
             }
@@ -551,7 +551,7 @@ mod tests {
         s.record.recheck_after_control = true;
         assert!(s.needs_recovery_check());
         assert_eq!(s.view().sign_in_state, "needs_sign_in");
-        assert_eq!(s.view().check_state, "paused_for_sign_in");
+        assert_eq!(s.view().check_state, "active");
 
         s.lease = Some(Lease::new("operator", true));
         assert!(!s.needs_recovery_check());

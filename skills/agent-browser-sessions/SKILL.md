@@ -4,7 +4,7 @@ description: Use when operating Agent Browser Sessions to manage persistent brow
 author: alexgorbatchev
 metadata:
   created_on: "2026-12-07 14:07"
-  last_modified: "2026-12-18 10:50"
+  last_modified: "2026-12-22 02:35"
   status: current
 ---
 
@@ -35,7 +35,7 @@ Launch `agent-browser-sessions mcp` with a scoped agent credential, or connect t
 
 ## Activity history
 
-`logs [ID] [--category session|access] [--limit N] [--before CURSOR]` or MCP `list_session_events` (Executor: `tools.sessions.list_session_events`); pass the previous `next_before` as `before` for older events. Agents see history for profiles in their grant, and their own activity without an ID.
+`logs [ID] [--category session|access|sign-in] [--limit N] [--before CURSOR]` or MCP `list_session_events` (Executor: `tools.sessions.list_session_events`); pass the previous `next_before` as `before` for older events. Use `sign_in` in MCP for sign-in history. Agents see history for profiles in their grant, and their own activity without an ID.
 
 ## Contributing fixes
 

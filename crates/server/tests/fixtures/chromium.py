@@ -68,6 +68,8 @@ def script(expression):
             if not url.startswith(args[1] + "/"):
                 return None
             return {"url": url, "candidates": [{"selector": ".account-only", "label": "Account"}]}
+        if url.endswith("/redirect-away"):
+            return {"url": "https://other.example/login", "ready": True}
         return {"url": "chrome-error://chromewebdata" if "/unreachable" in url else url,
                 "ready": ready}
     if "scale:Math.min" in body:

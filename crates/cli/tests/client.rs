@@ -392,7 +392,7 @@ fn http_mcp_authenticates_each_request_and_rejects_foreign_hosts_and_origins() {
         ("/api/whoami", None, false, 200, json!({"role":"agent"})),
         ("/api/sessions", None, false, 200, json!([{"id":"orders"}])),
         (
-            "/api/audit?session_id=orders&category=access&before=20&limit=1",
+            "/api/audit?session_id=orders&category=sign_in&before=20&limit=1",
             None,
             false,
             200,
@@ -495,7 +495,7 @@ fn http_mcp_authenticates_each_request_and_rejects_foreign_hosts_and_origins() {
     let mut audit = authenticated()
         .header("MCP-Protocol-Version", "2025-06-18")
         .send_json(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
-            "name":"list_session_events","arguments":{"session_id":"orders","category":"access","before":20,"limit":1}
+            "name":"list_session_events","arguments":{"session_id":"orders","category":"sign_in","before":20,"limit":1}
         }}))
         .unwrap();
     assert_eq!(audit.status(), 200);
@@ -723,6 +723,13 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
             200,
             json!({"events":[{"id":1,"summary":"Create session"}],"next_before":null}),
         ),
+        (
+            "/api/audit?category=sign_in",
+            None,
+            false,
+            200,
+            json!({"events":[{"action":"sign_in_check"}]}),
+        ),
     ]);
     let mut child = scoped_cli(&base)
         .arg("mcp")
@@ -872,7 +879,47 @@ fn mcp_provisions_a_profile_and_finishes_setup_with_scoped_leases() {
         audit["structuredContent"]["events"][0]["summary"],
         "Create session"
     );
+    let checks = call(23, "list_session_events", json!({"category":"sign_in"}));
+    assert_eq!(
+        checks["structuredContent"]["events"][0]["action"],
+        "sign_in_check"
+    );
     drop(input);
     assert!(child.wait().unwrap().success());
+    worker.join().unwrap();
+}
+
+#[test]
+fn logs_filter_sign_in_history_and_page_through_access_events() {
+    let (base, worker) = mock_service([
+        (
+            "/api/audit?session_id=orders&category=sign_in&limit=1",
+            None,
+            false,
+            200,
+            json!({"events":[{"outcome":"needs_sign_in","status":null}],"next_before":42}),
+        ),
+        (
+            "/api/audit?session_id=orders&category=access&before=42",
+            None,
+            false,
+            200,
+            json!({"events":[],"next_before":null}),
+        ),
+    ]);
+    for (category, option, value) in [("sign-in", "--limit", "1"), ("access", "--before", "42")] {
+        let output = scoped_cli(&base)
+            .args(["logs", "orders", "--category", category, option, value])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if category == "sign-in" {
+            assert_eq!(page["events"][0]["outcome"], "needs_sign_in");
+            assert_eq!(page["next_before"], 42);
+        } else {
+            assert_eq!(page["events"], json!([]));
+        }
+    }
     worker.join().unwrap();
 }

@@ -38,6 +38,9 @@ impl Operation {
             ("/api/provision", &Method::POST) => {
                 ("provision", "Provision session", "session", false)
             }
+            ("/api/sessions/{id}", &Method::PUT) => {
+                ("edit_session", "Edit session settings", "session", false)
+            }
             ("/api/sessions/{id}", &Method::GET) => {
                 ("read", "Read session status", "session", true)
             }
@@ -178,9 +181,31 @@ struct Event {
     summary: &'static str,
     detail: Option<&'static str>,
     outcome: &'static str,
-    status: u16,
+    status: Option<u16>,
     reason: Option<&'static str>,
     duration_ms: u64,
+}
+
+impl Event {
+    fn broker(id: &str, timestamp: u64, action: &'static str, summary: &'static str) -> Self {
+        Self {
+            timestamp,
+            last_timestamp: timestamp,
+            count: 1,
+            session_id: Some(id.to_owned()),
+            actor: Some("Broker".into()),
+            actor_role: None,
+            source: "broker",
+            category: "sign_in",
+            action,
+            summary,
+            detail: None,
+            outcome: "succeeded",
+            status: None,
+            reason: None,
+            duration_ms: 0,
+        }
+    }
 }
 
 fn outcome(status: StatusCode) -> &'static str {
@@ -267,7 +292,7 @@ pub async fn record(State(st): State<Shared>, mut request: Request, next: Next) 
         summary: op.summary,
         detail: if known { detail } else { None },
         outcome: outcome(status),
-        status: status.as_u16(),
+        status: Some(status.as_u16()),
         reason: response
             .extensions()
             .get::<FailureReason>()
@@ -350,6 +375,41 @@ impl Audit {
         Ok(timestamps)
     }
 
+    pub async fn browser_event(&self, id: &str, summary: &'static str) {
+        self.append(
+            Event::broker(id, now(), "browser_lifecycle", summary),
+            false,
+        )
+        .await;
+    }
+
+    pub async fn sign_in_check(
+        &self,
+        id: &str,
+        timestamp: u64,
+        recovery: bool,
+        outcome: &'static str,
+        detail: &'static str,
+        duration: std::time::Duration,
+    ) {
+        let summary = if recovery {
+            "Check after private control"
+        } else {
+            "Scheduled sign-in check"
+        };
+        self.append(
+            Event {
+                detail: Some(detail),
+                outcome,
+                source: "scheduler",
+                duration_ms: duration.as_millis().try_into().unwrap_or(u64::MAX),
+                ..Event::broker(id, timestamp, "sign_in_check", summary)
+            },
+            false,
+        )
+        .await;
+    }
+
     async fn append(&self, event: Event, repeat: bool) {
         let db = self.0.clone().lock_owned().await;
         let result = tokio::task::spawn_blocking(move || {
@@ -409,6 +469,7 @@ pub struct Filters {
 enum Category {
     Session,
     Access,
+    SignIn,
 }
 
 #[derive(Serialize)]
@@ -467,12 +528,16 @@ pub async fn list(
             bindings.push(session_id.into());
         }
         if let Some(category) = filters.category {
-            sql.push_str(" AND category = ?");
-            let category = match category {
-                Category::Session => "session",
-                Category::Access => "access",
-            };
-            bindings.push(category.to_owned().into());
+            match category {
+                Category::Session => sql.push_str(" AND category = 'session'"),
+                Category::Access => sql.push_str(" AND category = 'access'"),
+                Category::SignIn => sql.push_str(
+                    " AND (category = 'sign_in'
+                        OR json_extract(entry, '$.action') IN ('takeover', 'abandon', 'enable_checks', 'disable_checks', 'edit_session')
+                        OR (json_extract(entry, '$.action') = 'release' AND json_extract(entry, '$.actor_role') = 'operator')
+                        OR json_extract(entry, '$.detail') IN ('Request private sign-in', 'Read page with signed-in element'))"
+                ),
+            }
         }
         if let Some(scope) = scope {
             sql.push_str(

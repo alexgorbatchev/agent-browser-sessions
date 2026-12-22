@@ -29,11 +29,11 @@ struct Cli {
 enum Operation {
     /// List accessible browser profiles and their current status.
     List,
-    /// Read recent session and access activity visible to this credential.
+    /// Read recent session, sign-in and access activity visible to this credential.
     Logs {
         /// Limit the activity to one session ID.
         id: Option<String>,
-        /// Filter to session or access events.
+        /// Filter to session, sign-in or access events.
         #[arg(long, value_enum)]
         category: Option<AuditCategory>,
         /// Fetch an older page using next_before from the previous response.
@@ -158,6 +158,7 @@ enum Operation {
 enum AuditCategory {
     Session,
     Access,
+    SignIn,
 }
 
 fn base_url() -> Result<Url> {
@@ -252,6 +253,7 @@ impl Service {
                     match category {
                         AuditCategory::Session => "session",
                         AuditCategory::Access => "access",
+                        AuditCategory::SignIn => "sign_in",
                     },
                 );
             }

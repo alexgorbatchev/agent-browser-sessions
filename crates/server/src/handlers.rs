@@ -261,6 +261,68 @@ pub async fn disable_check(
     }
     Ok(Json(session.view()))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    label: String,
+    url: String,
+    check_url: Option<String>,
+    refresh_seconds: u64,
+    ready_selector: String,
+}
+
+pub async fn edit_session(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Extension(event): Extension<EventContext>,
+    Json(settings): Json<Settings>,
+) -> Result<Json<View>> {
+    st.access.auth(&h)?.require_operator()?;
+    let mut session = st.get(&h, &id).await?;
+    session.expire();
+    if session.lease.is_some() {
+        return Err(busy());
+    }
+    let profile = Profile {
+        label: settings.label,
+        url: settings.url,
+        check_url: settings.check_url,
+        ready_selector: settings.ready_selector,
+        refresh_seconds: settings.refresh_seconds,
+        ..session.profile.clone()
+    };
+    profile.validate()?;
+    if profile.origin() != session.profile.origin() {
+        return Err(bad("starting page must stay on the original site and port"));
+    }
+    let changed = profile.check_url() != session.profile.check_url()
+        || profile.ready_selector != session.profile.ready_selector;
+    let previous = std::mem::replace(&mut session.profile, profile);
+    let record = session.record.clone();
+    if changed {
+        session.record.check_verified = false;
+        session.record.recheck_after_control = false;
+        session.record.last_checked = None;
+        session.record.last_synced = None;
+        session.record.last_check_result = None;
+        session.record.error = false;
+        event.detail("Changed sign-in check target");
+    } else if previous.refresh_seconds != session.profile.refresh_seconds {
+        event.detail(if session.profile.refresh_seconds == 0 {
+            "Paused sign-in checks"
+        } else {
+            "Changed sign-in check schedule"
+        });
+    }
+    if let Err(error) = st.save(&session).await {
+        session.profile = previous;
+        session.record = record;
+        return Err(error);
+    }
+    Ok(Json(session.view()))
+}
+
 pub async fn get_profile(
     State(st): State<Shared>,
     h: HeaderMap,
@@ -337,7 +399,7 @@ async fn claim(
         st.save(&s).await?;
     }
     let selector = s.profile.ready_selector.clone();
-    let browser = s.open(&st.dir, st.proxy).await?;
+    let browser = s.open(st).await?;
     browser.ensure_desktop_viewport().await;
     if !human {
         // An agent may take a browser that a redirect left elsewhere and navigate
@@ -372,6 +434,7 @@ pub async fn renew(
 }
 pub async fn release(
     State(st): State<Shared>,
+    Extension(event): Extension<EventContext>,
     h: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<View>> {
@@ -408,11 +471,15 @@ pub async fn release(
         s.record.last_checked = Some(ts);
         s.record.last_refreshed = Some(ts);
         if s.profile.ready_selector.is_empty() {
+            event.detail("Private handoff without a selector");
             s.record.last_check_result = Some("handoff_unverified".into());
         } else if s.record.check_verified {
+            event.detail("Private handoff verified");
             s.record.last_synced = Some(ts);
             s.record.last_check_result = Some("verified".into());
         } else {
+            event.detail("Private handoff matched an unverified selector");
+            s.record.last_synced = Some(ts);
             s.record.last_check_result = Some("unverified_selector".into());
         }
         st.save(&s).await?;
@@ -596,8 +663,9 @@ pub async fn action(
     match cmd {
         Action::Read => {
             let (page, ready) = b.read(&origin, &selector).await?;
-            s.record.last_checked = Some(now());
             if ready {
+                event.detail("Read page with signed-in element");
+                s.record.last_checked = Some(now());
                 s.record.last_synced = s.record.last_checked;
                 s.record.last_check_result = Some(
                     if s.record.check_verified {
@@ -607,9 +675,9 @@ pub async fn action(
                     }
                     .into(),
                 );
+                s.record.error = false;
+                st.save(&s).await?;
             }
-            s.record.error = false;
-            st.save(&s).await?;
             return Ok(Json(page));
         }
         Action::CheckCandidates if !human => {
@@ -841,6 +909,9 @@ pub async fn set_programmatic(
         session.opened_at = None;
         if let Some(browser) = session.browser.take() {
             browser.close().await;
+            st.audit
+                .browser_event(&id, "Browser closed after programmatic access changed")
+                .await;
         }
     }
     Ok(Json(session.view()))
@@ -972,7 +1043,7 @@ pub async fn watch_desktop(
         return Err(private());
     }
     if sign_in_preview {
-        s.open(&st.dir, st.proxy).await?;
+        s.open(&st).await?;
     }
     let Some(b) = s.browser.as_ref() else {
         return Ok(StatusCode::NO_CONTENT.into_response());
@@ -1009,7 +1080,7 @@ async fn frame(st: &Shared, h: &HeaderMap, id: &str, small: bool) -> Result<Resp
         return Ok(image(thumb.bytes.clone(), thumb.captured));
     }
     if sign_in_preview {
-        s.open(&st.dir, st.proxy).await?;
+        s.open(st).await?;
     }
     let Some(b) = s.browser.as_ref() else {
         return Ok(StatusCode::NO_CONTENT.into_response());

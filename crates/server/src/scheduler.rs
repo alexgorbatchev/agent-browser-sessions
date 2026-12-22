@@ -55,38 +55,52 @@ pub async fn run(st: Shared) {
                     }
                 });
             } else if s.due(now()) || s.needs_recovery_check() {
+                let recovery = s.needs_recovery_check();
                 s.record.recheck_after_control = false;
                 let st = st.clone();
                 tokio::spawn(async move {
-                    s.record.last_checked = Some(now());
-                    match check(&st, &mut s).await {
-                        Ok(ready) => {
-                            s.record.error = false;
-                            if !ready {
-                                s.record.challenge();
-                                s.record.last_check_result = Some("needs_sign_in".into());
-                                s.stop_watchers(true).await;
-                            }
-                            if ready {
-                                s.record.needs_sign_in = false;
-                                s.record.notification = None;
-                                s.record.last_synced = s.record.last_checked;
-                                s.record.last_refreshed = Some(now());
-                                s.record.last_check_result = Some(
-                                    if s.record.check_verified {
-                                        "verified"
-                                    } else {
-                                        "unverified_selector"
-                                    }
-                                    .into(),
-                                );
+                    let started = std::time::Instant::now();
+                    let result = check(&st, &mut s).await;
+                    let observed = now();
+                    s.record.last_checked = Some(observed);
+                    s.record.error = matches!(result, Check::Unavailable);
+                    let (outcome, detail) = match result {
+                        Check::Matched => {
+                            s.record.needs_sign_in = false;
+                            s.record.notification = None;
+                            s.record.last_synced = Some(observed);
+                            s.record.last_refreshed = Some(observed);
+                            if s.record.check_verified {
+                                ("verified", "Verified sign-in element found")
+                            } else {
+                                ("unverified_selector", "Unverified selector matched")
                             }
                         }
-                        Err(_) => {
-                            s.record.error = true;
-                            s.record.last_check_result = Some("failed".into());
+                        Check::Missing | Check::OffSite => {
+                            s.record.challenge();
+                            s.stop_watchers(true).await;
+                            let detail = if matches!(result, Check::OffSite) {
+                                "Check page ended on a different origin"
+                            } else {
+                                "Signed-in element was missing"
+                            };
+                            ("needs_sign_in", detail)
                         }
-                    }
+                        Check::Unavailable => {
+                            ("failed", "Could not check the page. Sign-in state unknown")
+                        }
+                    };
+                    s.record.last_check_result = Some(outcome.into());
+                    st.audit
+                        .sign_in_check(
+                            &s.profile.id,
+                            observed,
+                            recovery,
+                            outcome,
+                            detail,
+                            started.elapsed(),
+                        )
+                        .await;
                     if let Some(b) = s.browser.as_ref()
                         && let Ok(Ok(bytes)) =
                             tokio::time::timeout(CAPTURE_TIMEOUT, b.screenshot(true)).await
@@ -136,17 +150,33 @@ pub async fn run(st: Shared) {
                         s.set_thumb(captured, bytes);
                     }
                     b.close().await;
-                    drop(s)
+                    st.audit
+                        .browser_event(
+                            &s.profile.id,
+                            "Browser closed after 10 minutes of inactivity",
+                        )
+                        .await;
                 });
             }
         }
     }
 }
-async fn check(st: &Shared, s: &mut Session) -> anyhow::Result<bool> {
+enum Check {
+    Matched,
+    Missing,
+    OffSite,
+    Unavailable,
+}
+
+async fn check(st: &Shared, s: &mut Session) -> Check {
+    inspect_page(st, s).await.unwrap_or(Check::Unavailable)
+}
+
+async fn inspect_page(st: &Shared, s: &mut Session) -> anyhow::Result<Check> {
     let url = s.profile.check_url().to_owned();
     let selector = s.profile.ready_selector.clone();
     let navigate = s.browser.is_some() || url != s.profile.url;
-    let b = s.open(&st.dir, st.proxy).await?;
+    let b = s.open(st).await?;
     if navigate {
         b.navigate(&url).await?;
     }
@@ -157,5 +187,11 @@ async fn check(st: &Shared, s: &mut Session) -> anyhow::Result<bool> {
     );
     // The configured selector is the only sign-in signal: the session is signed
     // in exactly when the check page stays on the profile's origin and shows it.
-    Ok(s.on_site(&p) && p.ready)
+    Ok(if !s.on_site(&p) {
+        Check::OffSite
+    } else if p.ready {
+        Check::Matched
+    } else {
+        Check::Missing
+    })
 }

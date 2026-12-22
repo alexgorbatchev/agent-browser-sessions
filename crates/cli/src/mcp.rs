@@ -353,7 +353,7 @@ struct Check {
 struct AuditRequest {
     /// Optional session ID. Reads are limited to profiles visible to the configured grant.
     session_id: Option<String>,
-    /// Filter to session profile changes/reads or access events.
+    /// Filter to session profile changes/reads, sign-in history or access events.
     category: Option<AuditCategory>,
     /// Fetch older events using next_before from the previous page.
     before: Option<i64>,
@@ -396,7 +396,7 @@ impl Sessions {
     }
 
     #[tool(
-        description = "Read recent session and access audit events for the configured grant. Each event includes the actor, session, action, outcome and timestamp. Use next_before to fetch older events.",
+        description = "Read recent session, sign-in and access audit events for the configured grant. Each event includes the actor, session, action, outcome and timestamp. Use next_before to fetch older events.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
     async fn list_session_events(&self, Parameters(a): Parameters<AuditRequest>) -> ToolResult {

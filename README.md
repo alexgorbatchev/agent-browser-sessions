@@ -116,15 +116,21 @@ Keep `/api/` and `/health` separate from proxy forward-auth: CLI and agent beare
 
 With external auth configured, opening `/` loads the full operator dashboard directly without a token prompt, and opening `/sign-in/<id>` opens a single-session handoff view for the authenticated owner. Link previews can fetch a sign-in link without taking control. The person completes sign-in in the private browser and selects **Done signing in**.
 
+## Manage an existing session
+
+Open a session and choose **Status → Edit session** as an operator while nobody controls the browser. Change the name, starting page, check page, selector or interval without replacing the profile. The ID and origin stay fixed. Leave the interval blank to pause scheduled checks. A new check target or selector clears the previous verification. Verify the selector against a signed-out browser with `enable-checks` before relying on it.
+
 ## Activity history
 
 Each session card shows **Last accessed** and **Last refreshed** in the browser's local time. Access includes taking control, using the browser, and connecting a viewer. Refresh time records a completed scheduled check or a reload during sign-in verification or private handoff. A dash means no timestamp was recorded. The session list API returns the two timestamps as Unix seconds or `null`.
 
 Open **Activity** in the dashboard to review all visible sessions on their own page (`#/activity`). Open **Activity** from a session to filter to that profile (`#/sessions/ID/activity`). Both pages can be bookmarked and survive reload. Each event includes the time, actor, operation, outcome and a safe failure reason when available. Repeated status reads and preview requests within the same minute share a row with a request count and last-seen time.
 
+Choose **Activity → Sign-in history** to compare the last successful observation with the first check that required sign-in. The broker records completed scheduled checks and checks after private control, including missing elements, changes of origin and checks that could not run. A missing element can mean the page changed. A failed check leaves the login unknown. Neither tells you the site's reason or exact logout time. Earlier checks cannot be reconstructed. Private control and explicit requests can also mark a session as needing sign-in. Browser starts and idle shutdowns appear in the same history. The broker closes an unattended browser after 10 minutes of inactivity, so a 15-minute check may open a fresh process with the same saved profile.
+
 The audit database lives under `SESSIONS_DATA_DIR` and survives broker restarts. It records session creation, provisioning, reads and settings updates, as well as credential checks, lease operations, viewer access and browser action types. It starts recording when the new broker starts. The broker has no session deletion operation. Audit entries omit request payloads, URLs, page contents, tokens and lease IDs.
 
-Read the same history with `agent-browser-sessions logs orders --category access`, MCP `list_session_events`, or authenticated `GET /api/audit`. The API and MCP accept optional `session_id`, `category` (`session` or `access`), `limit` (1–200, default 50) and `before`. Results contain newest-first `events` and `next_before`. Pass a non-null `next_before` back as `before` with the same filters. Timestamps use Unix seconds.
+Read the same history with `agent-browser-sessions logs orders --category sign-in`, MCP `list_session_events`, or authenticated `GET /api/audit`. The API and MCP accept optional `session_id`, `category` (`session`, `access` or `sign_in`), `limit` (1–200, default 50) and `before`. Results contain newest-first `events` and `next_before`. Pass a non-null `next_before` back as `before` with the same filters. Timestamps use Unix seconds.
 
 Operators can read every event. Agents can read events for the profiles they currently have access to and their own events without a session ID. On Executor, use `tools.sessions.list_session_events` with the existing Sessions account.
 

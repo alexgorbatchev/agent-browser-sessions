@@ -475,6 +475,18 @@ def run(tmp):
         assert session("")["last_synced"]
     with running(env):
         audit = "/api/audit"
+        history = audit + "?category=sign_in"
+        checks = {e["session_id"]: e for e in request(history)["events"] if e["source"] == "scheduler"}
+        assert checks["healthy"]["outcome"] == "unverified_selector"
+        assert checks["needs-login"]["detail"] == "Signed-in element was missing"
+        assert checks["changed"]["outcome"] == "needs_sign_in"
+        assert checks["offline"]["outcome"] == "failed"
+        assert all(e["timestamp"] and e["status"] is None for e in checks.values())
+        scoped_history = request(history, token=READER)["events"]
+        assert all(e["session_id"] == "orders" for e in scoped_history)
+        assert any(e["detail"] == "Request private sign-in" for e in scoped_history)
+        assert any(e["summary"] == "Browser started" for e in scoped_history)
+        assert request("/api/sessions/changed")["check_state"] == "active"
         request(audit, token=None, status=401)
         request(audit + "?category=invalid", status=400)
         request(audit + "?limit=201", status=400)
@@ -576,7 +588,12 @@ def run(tmp):
         assert wall_released["status"] == "idle" and wall_released["last_check_result"] == "handoff_unverified"
         wall_lease = request(wall_path + "/acquire", {}, PROVISIONER)["lease_id"]
         assert request(wall_path + "/action", {"action": "read"}, PROVISIONER, wall_lease)["url"] == "https://example.org/signed-out"
+        assert request(wall_path)["last_checked"] == wall_released["last_checked"]
         request(wall_path + "/release", {}, PROVISIONER, wall_lease)
+        request(wall_path + "/programmatic", {"enabled": False}, method="PUT")
+        wall_history = request(history + "&session_id=login-wall")["events"]
+        assert any(e["summary"] == "Browser closed after programmatic access changed" for e in wall_history)
+        assert any(e["detail"] == "Private handoff without a selector" for e in wall_history)
         # Agents settle a pending sign-in themselves by verifying the selector check.
         managed_path = "/api/sessions/agent-managed"
         request("/api/provision", {**NEW_PROFILE, "id": "agent-managed"}, PROVISIONER, status=201)
@@ -633,6 +650,46 @@ def run(tmp):
             and request(setup_path)["last_synced"]
         )
         assert request("/api/sessions/needs-login")["status"] == "needs_sign_in"
+        assert any(e["summary"] == "Check after private control" and e["outcome"] == "verified"
+                   for e in request(history + "&session_id=new-profile")["events"])
+        current = request(setup_path)
+        settings = {key: current[key] for key in ("url", "check_url", "ready_selector")}
+        settings.update(label="Renamed", refresh_seconds=0)
+        request("/api/sessions/orders", settings, token=READER, method="PUT", status=403)
+        request(setup_path, {**settings, "url": "https://other.example/", "check_url": None}, method="PUT", status=400)
+        request(setup_path, {**settings, "refresh_seconds": 1}, method="PUT", status=400)
+        edited = request("/sign-in" + setup_path, settings, token=None, extra=trusted, method="PUT")
+        assert edited["label"] == "Renamed" and edited["check_state"] == "paused" and edited["check_verified"]
+        blocked = profiles / "new-profile.tmp"
+        blocked.mkdir()
+        try:
+            request(setup_path, {**settings, "ready_selector": ".changed"}, method="PUT", status=500)
+            restored = request(setup_path)
+            assert restored["check_verified"] and restored["ready_selector"] == settings["ready_selector"]
+            assert restored["last_synced"] == edited["last_synced"]
+        finally:
+            blocked.rmdir()
+        resumed = request(setup_path, {**settings, "refresh_seconds": 300}, method="PUT")
+        assert resumed["check_state"] == "active" and resumed["check_verified"]
+        controlled = request(setup_path + "/acquire", {})["lease_id"]
+        request(setup_path, settings, method="PUT", status=409)
+        request(setup_path + "/release", {}, lease=controlled)
+        edited = request(setup_path, {**settings, "ready_selector": "main"}, method="PUT")
+        assert not edited["check_verified"] and edited["last_synced"] is None
+        paused = request(setup_path, {**settings, "ready_selector": ""}, method="PUT")
+        assert paused["last_checked"] is None
+        agent = request(setup_path + "/acquire", {})["lease_id"]
+        request(setup_path + "/action", {"action": "read"}, lease=agent)
+        assert request(setup_path)["last_checked"] is None
+        request(setup_path + "/release", {}, lease=agent)
+    with running(env):
+        assert request(setup_path)["label"] == "Renamed"
+        redirect = {**settings, "check_url": "https://example.org/redirect-away", "refresh_seconds": 300}
+        request(setup_path, redirect, method="PUT")
+        eventually(lambda: request(setup_path)["status"] == "needs_sign_in")
+        latest = request(history + "&session_id=new-profile")["events"][0]
+        assert latest["detail"] == "Check page ended on a different origin"
+        assert "redirect-away" not in json.dumps(latest) and "other.example" not in json.dumps(latest)
     hook.shutdown()
     hook.server_close()
 

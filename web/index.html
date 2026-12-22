@@ -64,6 +64,7 @@
           <label for="activity-category">Show</label>
           <select id="activity-category">
             <option value="">All activity</option>
+            <option value="sign_in">Sign-in history</option>
             <option value="session">Session history</option>
             <option value="access">Access history</option>
           </select>
@@ -128,9 +129,11 @@
           <div><dt>Sign-in</dt><dd id="stat-signin">—</dd></div>
           <div><dt>Checks</dt><dd id="stat-checks">—</dd></div>
           <div><dt>Last check</dt><dd id="stat-last">—</dd></div>
+          <div id="stat-match-row" hidden><dt>Last selector match</dt><dd id="stat-match"></dd></div>
           <div id="stat-controller-row" hidden><dt>Controller</dt><dd id="stat-controller">—</dd></div>
           <div id="stat-site-row" hidden><dt>Site</dt><dd id="stat-site">—</dd></div>
         </dl>
+        <button id="edit-session" type="button" class="tool" hidden>Edit session</button>
       </section>
       <div id="mobile-bar" class="mobile-bar" aria-label="Mobile browser navigation" hidden>
         <div class="mobile-nav">
@@ -227,12 +230,14 @@
     <form id="create-session">
       <h2 id="create-title">New session</h2>
       <label>Account name<input name="label" required maxlength="100" placeholder="Shopping account"></label>
-      <label>Session ID<input name="id" required maxlength="64" pattern="[a-z0-9\-]+" placeholder="shopping" title="Use lowercase letters, digits and hyphens."></label>
+      <label>Session ID<span id="fixed-id" hidden> (read-only)</span><input name="id" required maxlength="64" pattern="[a-z0-9\-]+" placeholder="shopping" title="Use lowercase letters, digits and hyphens."></label>
       <label>Starting page<input name="url" type="url" required placeholder="https://example.com/account"></label>
       <details><summary>Scheduled checks</summary>
+        <label id="check-page" hidden>Check page<input name="check_url" type="url" placeholder="Use starting page"></label>
         <label>Interval in seconds<input name="interval" type="number" min="30" step="1" placeholder="Off"></label>
         <label>Signed-in element (CSS selector)<input name="selector" placeholder="e.g. #account-menu"></label>
       </details>
+      <p id="edit-hint" class="summary" hidden>Leave the interval blank to pause checks. Changing the check page or selector resets verification.</p>
       <p id="create-error" class="notice" role="alert" hidden></p>
       <div class="actions"><button type="button" id="cancel-create">Cancel</button><button type="submit" class="primary">Create session</button></div>
     </form>

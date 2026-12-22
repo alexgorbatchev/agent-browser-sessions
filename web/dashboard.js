@@ -104,7 +104,6 @@ function checkStateText(session) {
   if (!session) return "Unavailable";
   if (session.check_state === "active") return "Active (every " + formatInterval(session.refresh_seconds) + ")";
   if (session.check_state === "paused_for_control") return "Paused (control active)";
-  if (session.check_state === "paused_for_sign_in") return "Paused (sign-in required)";
   if (session.check_state === "paused") return "Paused";
   if (session.refresh_seconds > 0) return "Active (every " + formatInterval(session.refresh_seconds) + ")";
   return session.ready_selector ? "Paused" : "Unconfigured";
@@ -136,7 +135,7 @@ function cardCheckHint(session) {
   if (session.check_state === "active" || (session.refresh_seconds > 0 && !session.check_state)) {
     return "Checks " + formatInterval(session.refresh_seconds);
   }
-  if (session.check_state === "paused" || session.check_state === "paused_for_control" || session.check_state === "paused_for_sign_in") {
+  if (session.check_state === "paused" || session.check_state === "paused_for_control") {
     return "Checks paused";
   }
   return "No login check";
@@ -731,6 +730,10 @@ function updateStatusPanel(session) {
   $("stat-signin").textContent = signInStateText(session);
   $("stat-checks").textContent = checkStateText(session);
   $("stat-last").textContent = lastCheckText(session);
+  $("stat-match-row").hidden = !session?.last_synced || !session.ready_selector;
+  $("stat-match").textContent = dateText(session?.last_synced, true);
+  $("edit-session").hidden = !session || !!signInId || role !== "operator";
+  $("edit-session").disabled = !!session && session.control_mode !== "none";
   $("stat-controller").textContent = session?.controller || "";
   $("stat-controller-row").hidden = !session?.controller;
   const host = siteHost(session);
@@ -1516,7 +1519,7 @@ function activityRow(event) {
   const outcome = document.createElement("span");
   outcome.className = "activity-outcome";
   outcome.dataset.outcome = event.outcome;
-  outcome.textContent = ({succeeded: "Succeeded", denied: "Denied", failed: "Failed"})[event.outcome];
+  outcome.textContent = ({succeeded: "Succeeded", denied: "Denied", failed: "Failed", verified: "Verified", unverified_selector: "Matched", needs_sign_in: "Sign-in required"})[event.outcome];
   if (event.status === 204) outcome.textContent = "No frame";
   item.append(time, body, outcome);
   return item;
@@ -1558,11 +1561,24 @@ async function loadActivity(older = false) {
 $("activity-category").onchange = $("refresh-activity").onclick = () => void loadActivity();
 $("older-activity").onclick = () => void loadActivity(true);
 
-$("new-session").onclick = () => {
+function sessionDialog(session) {
+  const form = $("create-session");
+  form.reset();
   message("create-error");
-  $("create-session").reset();
+  $("create-title").textContent = session ? "Edit session" : "New session";
+  form.querySelector('[type="submit"]').textContent = session ? "Save changes" : "Create session";
+  form.elements.namedItem("id").readOnly = !!session;
+  form.querySelector("details").open = !!session;
+  $("fixed-id").hidden = $("edit-hint").hidden = $("check-page").hidden = !session;
+  if (session) {
+    for (const key of ["id", "label", "url", "check_url"]) form.elements.namedItem(key).value = session[key] ?? "";
+    form.elements.namedItem("interval").value = session.refresh_seconds || "";
+    form.elements.namedItem("selector").value = session.ready_selector;
+  }
   $("create-dialog").showModal();
-};
+}
+$("new-session").onclick = () => sessionDialog();
+$("edit-session").onclick = () => sessionDialog(sessions.find(s => s.id === selected()));
 $("cancel-create").onclick = () => $("create-dialog").close();
 $("create-session").onsubmit = async event => {
   event.preventDefault();
@@ -1574,7 +1590,14 @@ $("create-session").onsubmit = async event => {
   if (fields.get("interval")) profile.refresh_seconds = Number(fields.get("interval"));
   if (fields.get("selector")) profile.ready_selector = fields.get("selector");
   try {
-    await request("/api/sessions", {method: "POST", body: profile});
+    if (form.elements.namedItem("id").readOnly) {
+      await request(base(profile.id), {method: "PUT", body: {
+        label: profile.label, url: profile.url, check_url: fields.get("check_url") || null,
+        ready_selector: profile.ready_selector || "", refresh_seconds: profile.refresh_seconds || 0,
+      }});
+    } else {
+      await request("/api/sessions", {method: "POST", body: profile});
+    }
     $("create-dialog").close();
     await update();
     location.hash = "/sessions/" + encodeURIComponent(profile.id);
