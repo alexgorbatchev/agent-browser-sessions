@@ -21,6 +21,7 @@ let activitySession = null;
 let activityBefore = null;
 let activityRequest = 0;
 let startSignIn = !!signInId;
+let signInAttempt = null;
 let listTimer, renewalTimer, watchRenewalTimer;
 const cardViews = new Map();
 const frames = new Map();
@@ -737,9 +738,10 @@ function updateStatusPanel(session) {
   $("stat-site-row").hidden = !host;
 }
 
-function renderStageEmpty({title = "", text = "", meta = "", actions = []} = {}) {
+function renderStageEmpty({title = "", text = "", meta = "", actions = [], busy = false} = {}) {
   const show = Boolean(title || text || meta || actions.length);
   $("stage-empty").hidden = !show;
+  $("stage-empty").classList.toggle("opening", busy);
   message("stage-title", title);
   message("stage-message", text);
   message("stage-meta", meta);
@@ -874,12 +876,50 @@ function detail(session) {
   renderStageEmpty({text: "Connecting live viewer…"});
 }
 
+async function openSignIn(session) {
+  expiredControl = null;
+  signInAttempt = {busy: true};
+  detail(session);
+  const slow = setTimeout(() => message("stage-message", "Still waiting for the browser service."), 5000);
+  let deadline;
+  const timeout = new Promise((_, reject) => {
+    deadline = setTimeout(() => reject(new DOMException("Opening timed out", "TimeoutError")), 30000);
+  });
+  const opening = request(base(signInId) + "/takeover", {method: "POST", body: {}});
+  try {
+    const result = await Promise.race([opening, timeout]);
+    signInAttempt = null;
+    return result;
+  } catch (error) {
+    if (error.name === "TimeoutError") {
+      // The broker may still grant control. Return that specific lease if it arrives.
+      opening.then(result => request(base(signInId) + "/abandon", {
+        method: "POST", body: {}, lease: result.lease_id, keepalive: true,
+      })).catch(() => {});
+      signInAttempt = {title: "Opening timed out", text: "The browser service didn’t respond within 30 seconds."};
+    } else if (error.status !== 401) {
+      signInAttempt = {
+        title: "Couldn’t open the private browser",
+        text: error.status >= 500 ? "The browser service returned an error (" + error.status + ")."
+          : error.status ? error.message : "Check your connection and try again.",
+      };
+    } else {
+      signInAttempt = null;
+    }
+    throw error;
+  } finally {
+    clearTimeout(slow);
+    clearTimeout(deadline);
+  }
+}
+
 function renderSignIn(session, own, expired) {
   const pending = session?.status === "needs_sign_in";
   const host = siteHost(session);
   $("details").textContent = host || "";
   $("details").title = host || "";
-  $("control").hidden = !own && !pending;
+  if (own || session?.status === "private") signInAttempt = null;
+  $("control").hidden = !!signInAttempt || (!own && !pending);
   setControlButton(own ? "Done signing in" : "Open sign-in", own);
   $("reconnect").hidden = !own;
   if (own) {
@@ -893,6 +933,19 @@ function renderSignIn(session, own, expired) {
   if (!session) {
     setModePill("Unavailable", "locked");
     renderStageEmpty({title: "Session unavailable", text: "This sign-in session could not be loaded."});
+    return;
+  }
+  if (signInAttempt?.busy) {
+    setModePill("Opening", "opening");
+    renderStageEmpty({title: "Opening private browser…", meta: host, busy: true});
+    return;
+  }
+  if (signInAttempt) {
+    setModePill("Failed", "expired");
+    renderStageEmpty({
+      ...signInAttempt, meta: host,
+      actions: [{label: "Try again", primary: true, onClick: () => $("control").click()}],
+    });
     return;
   }
   if (expired) {
@@ -911,9 +964,9 @@ function renderSignIn(session, own, expired) {
     setModePill("Sign-in required", "private");
     renderStageEmpty({
       title: "Sign-in required",
-      text: startSignIn ? "Opening private browser…" : "Open the private browser to complete sign-in.",
-      meta: [host, "Checks: " + checkStateText(session)].filter(Boolean).join(" · "),
-      actions: startSignIn ? [] : [{label: "Open sign-in", primary: true, onClick: () => $("control").click()}],
+      text: "Open the private browser to complete sign-in.",
+      meta: host,
+      actions: [{label: "Open sign-in", primary: true, onClick: () => $("control").click()}],
     });
     if (startSignIn && document.visibilityState === "visible" && !document.prerendering) {
       startSignIn = false;
@@ -999,7 +1052,7 @@ async function ensureWatch(session, force = false) {
 }
 
 async function update() {
-  if (updating || !role) return;
+  if (updating || !role || signInAttempt?.busy) return;
   const stamp = revision;
   updating = true;
   try {
@@ -1007,6 +1060,13 @@ async function update() {
     if (stamp !== revision) return;
     if (listError && $("notice").textContent === listError) message("notice");
     listError = "";
+    // Preserve the retry button (including focus) across unchanged status polls.
+    if (signInAttempt && sessions[0]?.status === next[0].status) {
+      sessions = next;
+      updateStatusPanel(next[0]);
+      return;
+    }
+    if (signInAttempt && next[0].status !== "needs_sign_in") signInAttempt = null;
     sessions = next;
     if (activityRoute()) activityScope();
     else if (selected()) detail(sessions.find(s => s.id === selected()));
@@ -1368,17 +1428,28 @@ $("control").onclick = async () => {
       if (control === lease) revokeUI();
     }
     else {
-      const result = await request(base(id) + "/takeover", {method: "POST", body: {}});
+      const result = signInId
+        ? await openSignIn(sessions.find(s => s.id === id))
+        : await request(base(id) + "/takeover", {method: "POST", body: {}});
       const lease = {id, key: result.lease_id};
       if (stamp !== revision || id !== selected()) {
         await request(base(id) + "/abandon", {method: "POST", body: {}, lease: lease.key});
         return;
       }
       showControl(lease);
+      if (signInId) {
+        detail(sessions.find(s => s.id === id));
+        void update();
+        return;
+      }
     }
     await update();
     detail(sessions.find(s => s.id === selected()));
   } catch (error) {
+    if (signInAttempt) {
+      detail(sessions.find(s => s.id === id));
+      return;
+    }
     if (control?.id === id && ![401, 403, 409].includes(error.status)) {
       loadControlViewer(id, true);
     }

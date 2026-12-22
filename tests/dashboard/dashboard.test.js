@@ -21,9 +21,13 @@ after(async () => {
   }
 });
 
-async function fixture(t, {role = "operator", initial = [], signIn = "", gateway = Boolean(signIn), timezoneId} = {}) {
+async function fixture(t, {
+  role = "operator", initial = [], signIn = "", gateway = Boolean(signIn), timezoneId,
+  onTakeover, clock = false,
+} = {}) {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}, timezoneId});
   const page = await context.newPage();
+  if (clock) await page.clock.install();
   if (measure) await page.coverage.startJSCoverage({resetOnNavigation: false});
   t.after(async () => {
     try {
@@ -130,6 +134,7 @@ async function fixture(t, {role = "operator", initial = [], signIn = "", gateway
     }
     if (op === "takeover") {
       state.takeovers++;
+      if (await onTakeover?.(route, state.takeovers)) return;
       session.status = "private";
       session.controller = "Test operator";
       session.browser_running = true;
@@ -438,6 +443,89 @@ test("transient startup failure preserves the connection and revocation clears i
   await page.reload();
   await page.getByLabel("Browser sessions access token").waitFor();
   assert.equal(await active.count(), 0);
+});
+
+test("private sign-in shows progress through slow opens, keeps a 502 inline and retries once", async t => {
+  const first = Promise.withResolvers();
+  const retry = Promise.withResolvers();
+  const {page, state} = await fixture(t, {
+    signIn: "protected", initial: [profiles[2]], clock: true,
+    async onTakeover(route, count) {
+      if (count === 1) {
+        await first.promise;
+        await route.fulfill({status: 502, contentType: "text/html", body: "Bad Gateway"});
+        return true;
+      }
+      await retry.promise;
+    },
+  });
+  await t.waitFor(() => assert.equal(state.takeovers, 1));
+  assert.equal(await page.locator("#mode").textContent(), "Opening");
+  assert.equal(await page.getByRole("button", {name: "Open sign-in"}).count(), 0);
+  await page.clock.fastForward(5500);
+  await page.getByText("Still waiting for the browser service.").waitFor();
+  assert.equal(await page.locator("#stage-actions button").count(), 0);
+  first.resolve();
+  const again = page.getByRole("button", {name: "Try again"});
+  await again.focus();
+  const poll = page.waitForResponse(r => r.url().endsWith("/sessions/protected"));
+  await page.clock.fastForward(1500);
+  await poll;
+  assert.ok(await again.evaluate(button => button === document.activeElement));
+  assert.match(await page.locator("#stage-message").textContent(), /502/);
+  assert.equal(await page.locator("#notice").isVisible(), false);
+  await again.click();
+  await t.waitFor(() => assert.equal(state.takeovers, 2));
+  assert.equal(await again.count(), 0);
+  assert.equal(await page.locator("#stage-title").textContent(), "Opening private browser…");
+  await page.clock.fastForward(2000);
+  assert.equal(await page.locator("#mode").textContent(), "Opening");
+  retry.resolve();
+  await page.getByRole("button", {name: "Done signing in"}).waitFor();
+  assert.equal(state.takeovers, 2);
+});
+
+test("private sign-in times out and relinquishes a late grant without opening the viewer", async t => {
+  const delayed = Promise.withResolvers();
+  const {page, state} = await fixture(t, {
+    signIn: "protected", initial: [profiles[2]], clock: true,
+    onTakeover: () => delayed.promise,
+  });
+  await t.waitFor(() => assert.equal(state.takeovers, 1));
+  await page.clock.fastForward(31000);
+  assert.equal(await page.locator("#stage-title").textContent(), "Opening timed out");
+  await page.getByRole("button", {name: "Try again"}).waitFor();
+  const abandoned = page.waitForResponse(r => r.url().endsWith("/abandon"));
+  delayed.resolve();
+  assert.equal((await abandoned).status(), 200);
+  assert.equal(state.lease, null);
+  assert.equal(state.desktopLoads, 0);
+});
+
+test("center Open sign-in immediately replaces both buttons and handles a failed connection", async t => {
+  const opening = Promise.withResolvers();
+  const {page, state, sessions} = await fixture(t, {
+    signIn: "protected", initial: [profiles[2]],
+    async onTakeover(route, count) {
+      if (count === 1) return;
+      await opening.promise;
+      await route.abort();
+      return true;
+    },
+  });
+  await page.getByRole("button", {name: "Done signing in"}).waitFor();
+  state.lease = null;
+  sessions[0].status = "needs_sign_in";
+  await page.reload();
+  await page.locator("#stage-actions").getByRole("button", {name: "Open sign-in"}).click();
+  await page.getByRole("heading", {name: "Opening private browser…"}).waitFor();
+  assert.equal(await page.getByRole("button", {name: "Open sign-in"}).count(), 0);
+  opening.resolve();
+  await page.getByText("Check your connection and try again.").waitFor();
+  assert.equal(state.takeovers, 2);
+  sessions[0].status = "private";
+  await page.getByText("Sign-in is open in another tab").waitFor({timeout: 3000});
+  assert.equal(await page.getByRole("button", {name: "Try again"}).count(), 0);
 });
 
 test("private sign-in opens directly, survives reload, handles expired lease, and surfaces broker check status on handback", async t => {

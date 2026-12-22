@@ -141,7 +141,7 @@ body.viewer-mode #notice {
   border: 1px solid var(--border); background: var(--inset); color: var(--muted); white-space: nowrap;
 }
 .pill::before { content: ""; width: .42rem; height: .42rem; border-radius: 50%; background: currentColor; }
-.pill[data-mode="watch"] { color: var(--accent); border-color: #2f5447; background: #142620; }
+.pill[data-mode="watch"], .pill[data-mode="opening"] { color: var(--accent); border-color: #2f5447; background: #142620; }
 .pill[data-mode="private"] { color: var(--attention); border-color: #6b5431; background: #2b2214; }
 .pill[data-mode="expired"], .pill[data-mode="locked"] { color: var(--danger); border-color: #6e3f3c; background: #2c1918; }
 .pill[data-mode="handoff"] { color: var(--accent); border-color: #366353; background: #162b23; }
@@ -302,9 +302,17 @@ body.viewer-mode #notice {
 .stage-empty {
   max-width: 30rem; padding: 1.5rem 1.25rem; display: grid; gap: .6rem; justify-items: center;
 }
+.stage-empty.opening::before {
+  content: ""; width: 1.6rem; height: 1.6rem; margin-bottom: .35rem;
+  border: .2rem solid var(--border); border-top-color: var(--accent); border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage-empty.opening::before { animation: opening-spin .9s linear infinite; }
+}
+@keyframes opening-spin { to { transform: rotate(1turn); } }
 .stage-empty h2 { font-size: 1.1rem; color: var(--text); }
 .stage-empty p { color: var(--muted); font-size: .9rem; line-height: 1.45; }
-.stage-meta { font-size: .8rem !important; color: #90a0a5 !important; }
+.stage-meta { overflow-wrap: anywhere; font-size: .8rem !important; color: #90a0a5 !important; }
 .stage-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin-top: .35rem; }
 
 label { display: block; color: #c9d2d3; font-size: .9rem; font-weight: 540; }
