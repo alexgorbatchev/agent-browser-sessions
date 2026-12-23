@@ -150,7 +150,7 @@ const PAGE_STATE: &str = r#"
 
 // The broker holds the data directory lock and serializes launches for each profile.
 // Chromium can recover its own dead processes, but refuses locks from a former container.
-async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
+async fn clear_retired_container_lock(profile: &Path, hostname: &Path) -> Result<()> {
     let lock = profile.join("SingletonLock");
     let target = match tokio::fs::read_link(&lock).await {
         Ok(target) => target,
@@ -165,10 +165,7 @@ async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
     if host.is_empty()
         || host.contains('/')
         || !pid.parse::<u32>().is_ok_and(|pid| pid > 0)
-        || host
-            == tokio::fs::read_to_string("/proc/sys/kernel/hostname")
-                .await?
-                .trim()
+        || host == tokio::fs::read_to_string(hostname).await?.trim()
     {
         return Ok(());
     }
@@ -199,6 +196,7 @@ async fn clear_retired_container_lock(profile: &Path) -> Result<()> {
     Ok(())
 }
 
+const HOSTNAME_FILE: &str = "/proc/sys/kernel/hostname";
 const SEED_FILE: &str = ".clearcote-seed";
 const PAGE_POLL_INTERVAL: Duration = Duration::from_millis(150);
 pub const DEFAULT_ACTION_WAIT_MS: u64 = 8_000;
@@ -265,7 +263,7 @@ impl Browser {
     ) -> Result<Self> {
         tokio::fs::create_dir_all(profile).await?;
         let profile = tokio::fs::canonicalize(profile).await?;
-        clear_retired_container_lock(&profile).await?;
+        clear_retired_container_lock(&profile, Path::new(HOSTNAME_FILE)).await?;
         let seed = profile_seed(&profile).await?;
         let display = Display::start().await?;
         let active_port = profile.join("DevToolsActivePort");
@@ -1449,13 +1447,20 @@ mod tests {
         std::os::unix::fs::symlink("retired-container-2315", dir.join("SingletonLock"))?;
         std::os::unix::fs::symlink(&socket, dir.join("SingletonSocket"))?;
         tokio::fs::write(dir.join("SingletonCookie"), "untouched").await?;
+        let hostname = dir.join("hostname");
+        tokio::fs::write(&hostname, "current-container\n").await?;
 
-        clear_retired_container_lock(dir).await?;
+        clear_retired_container_lock(dir, &hostname).await?;
         assert!(dir.join("SingletonLock").is_symlink());
         assert!(dir.join("SingletonSocket").is_symlink());
 
         drop(listener);
-        clear_retired_container_lock(dir).await?;
+        tokio::fs::write(&hostname, "retired-container\n").await?;
+        clear_retired_container_lock(dir, &hostname).await?;
+        assert!(dir.join("SingletonLock").is_symlink());
+
+        tokio::fs::write(&hostname, "current-container\n").await?;
+        clear_retired_container_lock(dir, &hostname).await?;
         assert!(!dir.join("SingletonLock").is_symlink());
         assert!(!dir.join("SingletonSocket").is_symlink());
         assert!(socket.exists());
