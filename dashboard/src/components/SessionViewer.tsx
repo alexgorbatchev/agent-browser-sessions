@@ -11,7 +11,7 @@ import {
   Stack,
   Text,
 } from "@alexgorbatchev/shadcn";
-import { Activity, ArrowLeft, Check, Info, LogOut, Monitor, RefreshCw, Smartphone } from "lucide-react";
+import { Activity, ArrowLeft, Check, Info, LogOut, Monitor, PanelsTopLeft, Plug, Smartphone } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { canWatch, signInStateText, siteHost, stopped } from "../format";
@@ -129,7 +129,7 @@ export function SessionViewer({ client, state }: IPageProps) {
                 }
               }}
             >
-              <ArrowLeft aria-hidden size={16} />
+              {mobile ? <PanelsTopLeft aria-hidden size={16} /> : <ArrowLeft aria-hidden size={16} />}
               {!iconOnly && "Sessions"}
             </ButtonLink>
             <Stack grow direction="horizontal" align="center" gap="control">
@@ -174,7 +174,7 @@ export function SessionViewer({ client, state }: IPageProps) {
                   aria-label="Reconnect"
                   title="Reconnect"
                 >
-                  {isReconnecting ? <Spinner /> : <RefreshCw size={16} aria-hidden />}
+                  {isReconnecting ? <Spinner /> : <Plug size={16} aria-hidden />}
                   {!iconOnly && "Reconnect"}
                 </Button>
               )}

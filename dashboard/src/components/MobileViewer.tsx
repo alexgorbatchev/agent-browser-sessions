@@ -2,6 +2,7 @@ import { Button, Input, Sheet, SheetContent, SheetTitle, Stack, Text } from "@al
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
   CornerDownLeft,
@@ -87,7 +88,7 @@ export function MobileViewer({ id, fullscreen, onFullscreen, report, connect = c
   const tabs = meta?.tabs ?? [];
   const placeholder = field
     ? (field.label || field.placeholder || (field.kind === "iframe" ? "Embedded field" : "Type here")) + "…"
-    : "Tap a field or type here…";
+    : "Type here…";
   return (
     <Stack data-testid="MobileViewer" grow>
       {fullscreen ? (
@@ -313,7 +314,7 @@ export function MobileViewer({ id, fullscreen, onFullscreen, report, connect = c
                         role="option"
                         aria-selected={selected}
                         disabled={option.disabled}
-                        variant={selected ? "secondary" : "outline"}
+                        variant="outline"
                         align="start"
                         onClick={() => {
                           if (selection.multiple)
@@ -325,6 +326,7 @@ export function MobileViewer({ id, fullscreen, onFullscreen, report, connect = c
                         }}
                       >
                         {option.label}
+                        {selected && <Check aria-hidden />}
                       </Button>
                     </Stack>
                   );
