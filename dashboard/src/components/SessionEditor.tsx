@@ -25,6 +25,20 @@ function settings(data: FormData): ISettings {
     refresh_seconds: Number(data.get("interval")),
   };
 }
+/**
+ * Brings the error into view: it follows the fields, which can fill the dialog's scroll area. The scrollbar that the
+ * error can add rewraps its text, so this follows the alert's size.
+ */
+function reveal(message: HTMLElement | null): VoidFunction | undefined {
+  const alert = message?.closest("[role=alert]");
+  if (!alert) return undefined;
+  const observer = new ResizeObserver(() => alert.scrollIntoView({ block: "end" }));
+  observer.observe(alert);
+  return () => observer.disconnect();
+}
+function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : text + ".";
+}
 export function SessionEditor({ client, session, onClose }: IEditorProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -79,7 +93,14 @@ export function SessionEditor({ client, session, onClose }: IEditorProps) {
         if (!open) onClose();
       }}
       isBusy={saving}
-      error={error}
+      error={
+        error && (
+          <span ref={reveal}>
+            {session ? "Your changes were not saved. " : "The session was not created. "}
+            {sentence(error)} Your entries are still here, so you can try again.
+          </span>
+        )
+      }
       onSubmit={submit}
       submitLabel={saving ? "Saving…" : session ? "Save changes" : "Create session"}
     >

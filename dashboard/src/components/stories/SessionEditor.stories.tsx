@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn, within } from "storybook/test";
+import { expect, fn, waitFor, within } from "storybook/test";
 import { SessionEditor } from "../SessionEditor";
 import { factory_client, fixture_idle } from "./fixtures";
 
@@ -38,7 +38,20 @@ export const Busy: Story = {
     await expect(form.getByLabelText(/Session ID/)).toHaveAttribute("readonly");
     await userEvent.type(form.getByLabelText("Account name"), " updated");
     await userEvent.click(form.getByRole("button", { name: "Save changes" }));
-    await expect(await form.findByRole("alert")).toHaveTextContent("Session busy");
+    const alert = await form.findByRole("alert");
+    await expect(alert).toHaveTextContent("Your changes were not saved. Session busy. Your entries are still here");
+    // The whole message is in view, not below the fields that fill the scroll area.
+    const viewport = alert.closest("[data-slot=scroll-area-viewport]");
+    if (!viewport) throw new Error("The error is outside the dialog's scroll area");
+    await waitFor(() =>
+      expect(alert.getBoundingClientRect().bottom).toBeLessThanOrEqual(viewport.getBoundingClientRect().bottom + 1),
+    );
     await expect(form.getByLabelText("Account name")).toHaveValue("Book orders updated");
   },
+};
+/** On a phone the fields fill the dialog, and the error lands below them. */
+export const BusyOnAPhone: Story = {
+  ...Busy,
+  play: Busy.play,
+  globals: { viewport: { value: "mobile1", isRotated: false } },
 };
