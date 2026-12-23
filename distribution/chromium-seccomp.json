@@ -826,6 +826,31 @@
 				]
 			},
 			"excludes": {}
+		},
+		{
+			"names": [
+				"close_range",
+				"faccessat2",
+				"openat2",
+				"pidfd_open",
+				"pidfd_send_signal"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [],
+			"comment": "Allowed by Docker's default profile and needed by current runc releases",
+			"includes": {},
+			"excludes": {}
+		},
+		{
+			"names": [
+				"clone3"
+			],
+			"action": "SCMP_ACT_ERRNO",
+			"errnoRet": 38,
+			"args": [],
+			"comment": "Report ENOSYS so that libc falls back to clone, as in Docker's default profile",
+			"includes": {},
+			"excludes": {}
 		}
 	]
 }

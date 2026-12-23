@@ -169,4 +169,4 @@ The server image includes [Selkies 2.3.0](https://github.com/selkies-project/sel
 
 The server image includes [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/tree/v0.45.0) under the [Apache License 2.0](https://github.com/vercel-labs/agent-browser/blob/v0.45.0/LICENSE) and [Debian's TigerVNC scraping server](https://packages.debian.org/trixie/tigervnc-scraping-server).
 
-The Chromium seccomp profile comes from Playwright v1.65.2. [Apache License 2.0](distribution/LICENSE-playwright) · [Upstream notice](distribution/NOTICE-playwright)
+The Chromium seccomp profile comes from Playwright v1.65.2. It adds the `clone3` fallback and file and process calls from Docker's default profile that current `runc` releases need on arm64. [Apache License 2.0](distribution/LICENSE-playwright) · [Upstream notice](distribution/NOTICE-playwright)
