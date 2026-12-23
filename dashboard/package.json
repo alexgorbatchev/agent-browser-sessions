@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "bun@1.4.5",
   "dependencies": {
-    "@alexgorbatchev/shadcn": "0.0.253",
+    "@alexgorbatchev/shadcn": "github:alexgorbatchev/shadcn#d7474aa41efe301b08970dc9a774a2f771ee147b",
     "@base-ui/react": "1.9.0",
     "@base-ui/utils": "0.5.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
@@ -18,7 +18,7 @@
     "usehooks-ts": "^3.1.1"
   },
   "devDependencies": {
-    "@alexgorbatchev/typescript-ai-policy": "15.0.0",
+    "@alexgorbatchev/typescript-ai-policy": "github:alexgorbatchev/typescript-ai-policy#bbc0d8e456b66dd39d15f2058bf1897940d5ce83",
     "@storybook/addon-vitest": "10.6.9",
     "@storybook/react-vite": "10.6.9",
     "@tailwindcss/vite": "^4.3.3",
@@ -33,7 +33,7 @@
     "playwright": "1.65.2",
     "storybook": "10.6.9",
     "tailwindcss": "^4.3.3",
-    "ts-unused": "5.1.0",
+    "ts-unused": "github:alexgorbatchev/ts-unused#bc2dd4ea1c57c79e5e4894d939779ba009ec3228",
     "typescript": "6.0.3",
     "vite": "^8.3.4",
     "vitest": "^4.1.11"
