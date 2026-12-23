@@ -3,7 +3,13 @@ import {
   Button,
   ButtonLink,
   Container,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Heading,
+  MenuLinkItem,
   ScrollArea,
   ScrollBar,
   Separator,
@@ -11,7 +17,27 @@ import {
   Stack,
   Text,
 } from "@alexgorbatchev/shadcn";
-import { Activity, ArrowLeft, Check, Info, LogOut, Monitor, PanelsTopLeft, Plug, Smartphone } from "lucide-react";
+import {
+  Activity,
+  ArchiveRestore,
+  ArrowLeft,
+  Check,
+  Ellipsis,
+  Expand,
+  Eye,
+  Hand,
+  Info,
+  LogIn,
+  LogOut,
+  Monitor,
+  MousePointer2,
+  PanelsTopLeft,
+  Play,
+  Plug,
+  RotateCw,
+  Shrink,
+  Smartphone,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { canWatch, signInStateText, siteHost, stopped } from "../format";
@@ -64,32 +90,21 @@ export function SessionViewer({ client, state }: IPageProps) {
     if (!isHandoff) viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
     if (panning) viewport.focus({ preventScroll: true });
   }, [fullSize, isHandoff, panning]);
-  const activity = session && !isHandoff && (
-    <ButtonLink
-      id="session-activity"
-      variant="ghost"
-      size={iconOnly && !compact ? "icon" : "default"}
-      href={"#/sessions/" + encodeURIComponent(session.id) + "/activity"}
-      aria-label="Activity"
-      title="Activity"
-    >
-      <Activity size={16} aria-hidden />
-      {(!iconOnly || compact) && "Activity"}
-    </ButtonLink>
-  );
-  const disconnect = !isGateway && (
-    <Button
-      id="detail-sign-out"
-      size={compact ? "default" : "icon"}
-      variant="ghost"
-      onClick={client.disconnect}
-      aria-label="Disconnect"
-      title="Disconnect"
-    >
-      <LogOut size={16} aria-hidden />
-      {compact && "Disconnect"}
-    </Button>
-  );
+  const activityUrl = session && !isHandoff ? "#/sessions/" + encodeURIComponent(session.id) + "/activity" : undefined;
+  const toggleStatus = () => setShowStatus(!showStatus);
+  const toggleDevice = () => {
+    setPhone(!phone);
+    setPan(false);
+  };
+  const canSwitch = hasControl && live && (narrow || mobile);
+  const hasMenu = iconOnly && (live || activityUrl || !isGateway);
+  const ControlIcon = hasControl
+    ? Check
+    : state.attempt?.phase === "failed"
+      ? RotateCw
+      : action === "Open sign-in"
+        ? LogIn
+        : MousePointer2;
   const control = action && (
     <Button
       id="control"
@@ -101,7 +116,7 @@ export function SessionViewer({ client, state }: IPageProps) {
         !hasControl && session?.status === "active" ? "End the current agent lease and enter private control" : action
       }
     >
-      {isChanging ? <Spinner /> : !compact && hasControl && <Check size={16} aria-hidden />}
+      {isChanging ? <Spinner /> : <ControlIcon size={16} aria-hidden />}
       {compact ? "Done" : action}
     </Button>
   );
@@ -150,50 +165,90 @@ export function SessionViewer({ client, state }: IPageProps) {
               ) : null}
             </Stack>
             <Stack direction="horizontal" align="center" gap={narrow ? "none" : "control"} id="viewer-actions">
-              <Button
-                id="status-toggle"
-                variant={showStatus ? "secondary" : "ghost"}
-                size={iconOnly && (live || isHandoff) ? "icon" : "default"}
-                aria-label="Status"
-                title="Status"
-                disabled={!session}
-                aria-expanded={showStatus}
-                aria-controls="status-panel"
-                onClick={() => setShowStatus(!showStatus)}
-              >
-                <Info size={16} aria-hidden />
-                {(!iconOnly || (!live && !isHandoff)) && <span>Status</span>}
-              </Button>
-              {!compact && activity}
-              {live && (
+              {!compact && (
                 <Button
-                  variant="ghost"
-                  size={iconOnly ? "icon" : "default"}
-                  disabled={isChanging || isReconnecting}
-                  onClick={client.reconnect}
-                  aria-label="Reconnect"
-                  title="Reconnect"
+                  id="status-toggle"
+                  variant={showStatus ? "secondary" : "ghost"}
+                  disabled={!session}
+                  aria-expanded={showStatus}
+                  aria-controls="status-panel"
+                  onClick={toggleStatus}
                 >
-                  {isReconnecting ? <Spinner /> : <Plug size={16} aria-hidden />}
-                  {!iconOnly && "Reconnect"}
+                  <Info size={16} aria-hidden />
+                  <span>Status</span>
                 </Button>
               )}
-              {hasControl && (narrow || mobile) && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={mobile ? "Desktop" : "Mobile"}
-                  title={mobile ? "Desktop" : "Mobile"}
-                  onClick={() => {
-                    setPhone(!phone);
-                    setPan(false);
-                  }}
-                >
-                  {mobile ? <Monitor size={16} aria-hidden /> : <Smartphone aria-hidden size={16} />}
+              {!iconOnly && activityUrl && (
+                <ButtonLink id="session-activity" variant="ghost" href={activityUrl}>
+                  <Activity size={16} aria-hidden />
+                  Activity
+                </ButtonLink>
+              )}
+              {!iconOnly && live && (
+                <Button variant="ghost" disabled={isChanging || isReconnecting} onClick={client.reconnect}>
+                  {isReconnecting ? <Spinner /> : <Plug size={16} aria-hidden />}
+                  Reconnect
                 </Button>
+              )}
+              {!iconOnly && canSwitch && (
+                <Button variant="ghost" onClick={toggleDevice}>
+                  <Monitor size={16} aria-hidden />
+                  Desktop view
+                </Button>
+              )}
+              {hasMenu && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    id="viewer-menu"
+                    aria-label="More actions"
+                    title="More actions"
+                    render={<Button variant="ghost" size="icon" />}
+                  >
+                    {isReconnecting ? <Spinner /> : <Ellipsis size={16} aria-hidden />}
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuGroup>
+                      {compact && (
+                        <DropdownMenuItem disabled={!session} onClick={toggleStatus}>
+                          <Info size={16} aria-hidden />
+                          {showStatus ? "Hide status" : "Show status"}
+                        </DropdownMenuItem>
+                      )}
+                      {live && (
+                        <DropdownMenuItem disabled={isChanging || isReconnecting} onClick={client.reconnect}>
+                          <Plug size={16} aria-hidden />
+                          Reconnect
+                        </DropdownMenuItem>
+                      )}
+                      {canSwitch && (
+                        <DropdownMenuItem onClick={toggleDevice}>
+                          {mobile ? <Monitor size={16} aria-hidden /> : <Smartphone size={16} aria-hidden />}
+                          {mobile ? "Desktop view" : "Phone view"}
+                        </DropdownMenuItem>
+                      )}
+                      {activityUrl && (
+                        <MenuLinkItem href={activityUrl} closeOnClick>
+                          <Activity size={16} aria-hidden />
+                          Activity
+                        </MenuLinkItem>
+                      )}
+                      {!isGateway && (
+                        <DropdownMenuItem onClick={client.disconnect}>
+                          <LogOut size={16} aria-hidden />
+                          Disconnect
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
               {inHeader && (!narrow || mobile) && control}
-              {!compact && disconnect}
+              {!iconOnly && !isGateway && (
+                <Button id="detail-sign-out" variant="ghost" onClick={client.disconnect}>
+                  <LogOut size={16} aria-hidden />
+                  Disconnect
+                </Button>
+              )}
             </Stack>
           </Stack>
           {narrow && !mobile && (url || (inHeader && action)) && (
@@ -206,11 +261,13 @@ export function SessionViewer({ client, state }: IPageProps) {
                     setPan(false);
                   }}
                 >
+                  {fit ? <Expand size={16} aria-hidden /> : <Shrink size={16} aria-hidden />}
                   {fit ? "Full size" : "Fit"}
                 </Button>
               )}
               {fullSize && hasControl && (
                 <Button variant="outline" aria-pressed={pan} onClick={() => setPan(!pan)}>
+                  {pan ? <MousePointer2 size={16} aria-hidden /> : <Hand size={16} aria-hidden />}
                   {pan ? "Interact" : "Pan"}
                 </Button>
               )}
@@ -221,12 +278,6 @@ export function SessionViewer({ client, state }: IPageProps) {
           {showStatus && (
             <>
               <SessionStatus state={state} client={client} />
-              {compact && !isHandoff && (
-                <Stack direction="horizontal" wrap padding="control" gap="control">
-                  {activity}
-                  {disconnect}
-                </Stack>
-              )}
               <Separator />
             </>
           )}
@@ -251,18 +302,20 @@ export function SessionViewer({ client, state }: IPageProps) {
             </>
           }
         >
-          <iframe
-            id="desktop"
-            key={viewerKey}
-            ref={frame}
-            src={url}
-            hidden={!url}
-            title="Selkies remote browser"
-            allow="clipboard-read; clipboard-write; fullscreen"
-            width={fullSize ? 1280 : "100%"}
-            height={fullSize ? 800 : "100%"}
-            inert={panning}
-          />
+          {/* Mount one frame per address. Changing src would add an entry to the page history and trap Back. */}
+          {url && (
+            <iframe
+              id="desktop"
+              key={viewerKey + url}
+              ref={frame}
+              src={url}
+              title="Selkies remote browser"
+              allow="clipboard-read; clipboard-write; fullscreen"
+              width={fullSize ? 1280 : "100%"}
+              height={fullSize ? 800 : "100%"}
+              inert={panning}
+            />
+          )}
           {!live && (
             <Stack height="full" justify="center" align="center">
               <Container width="md" padding="panel">
@@ -296,6 +349,7 @@ export function SessionViewer({ client, state }: IPageProps) {
                     {!inHeader && control}
                     {expired && !isHandoff && canWatch(session, role) && (
                       <Button variant="outline" onClick={client.resumeWatch}>
+                        <Eye size={16} aria-hidden />
                         Watch live
                       </Button>
                     )}
@@ -304,6 +358,11 @@ export function SessionViewer({ client, state }: IPageProps) {
                         disabled={isChanging || session.control_mode !== "none"}
                         onClick={() => client.change(session.status === "archived" ? "restore" : "resume")}
                       >
+                        {session.status === "archived" ? (
+                          <ArchiveRestore size={16} aria-hidden />
+                        ) : (
+                          <Play size={16} aria-hidden />
+                        )}
                         {session.status === "archived" ? "Restore session" : "Resume session"}
                       </Button>
                     )}

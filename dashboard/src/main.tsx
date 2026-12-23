@@ -8,7 +8,7 @@ const root = document.getElementById("root");
 if (!root) throw new Error("Missing dashboard mount point");
 createRoot(root).render(
   <CSPProvider disableStyleElements>
-    <ThemeProvider forcedTheme="dark">
+    <ThemeProvider defaultTheme="system" storageKey="browser-sessions.theme">
       <Dashboard client={new SessionClient()} />
     </ThemeProvider>
   </CSPProvider>,

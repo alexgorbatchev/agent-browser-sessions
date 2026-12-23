@@ -235,6 +235,7 @@ export function MobileViewer({ id, fullscreen, onFullscreen, report, connect = c
             <Stack direction="horizontal" align="center" justify="between">
               <SheetTitle>Open tabs</SheetTitle>
               <Button id="mobile-tab-close-sheet" variant="outline" onClick={() => setTabsOpen(false)}>
+                <X aria-hidden />
                 Close
               </Button>
             </Stack>
@@ -292,6 +293,7 @@ export function MobileViewer({ id, fullscreen, onFullscreen, report, connect = c
                     setSelection(undefined);
                   }}
                 >
+                  <Check aria-hidden />
                   Done
                 </Button>
               </Stack>

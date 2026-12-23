@@ -19,17 +19,18 @@ import {
   Stack,
   Text,
 } from "@alexgorbatchev/shadcn";
-import { ArrowRight, LogOut, PanelsTopLeft } from "lucide-react";
+import { ArrowRight, LogOut, PanelsTopLeft, RefreshCw } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { Activity } from "./Activity";
 import { SessionList } from "./SessionList";
 import { SessionViewer } from "./SessionViewer";
+import { ThemeMenu } from "./ThemeMenu";
 import type { IClientProps } from "./types";
 
 export function Dashboard({ client }: IClientProps) {
   const state = useSyncExternalStore(client.subscribe, client.snapshot);
-  const compact = useMediaQuery("(max-width: 22rem)");
+  const compact = useMediaQuery("(max-width: 28rem)");
   useEffect(() => client.start(), [client]);
   const { role, isGateway, isConnecting, view, sessions, notice, listError } = state;
   const session = sessions.find((row) => row.id === view.id);
@@ -49,19 +50,22 @@ export function Dashboard({ client }: IClientProps) {
                   <PanelsTopLeft aria-hidden size={18} />
                   Browser sessions
                 </ButtonLink>
-                {role && !isGateway && (
-                  <Button
-                    id="sign-out"
-                    aria-label="Disconnect"
-                    title="Disconnect"
-                    size={compact ? "icon" : "default"}
-                    variant="ghost"
-                    onClick={client.disconnect}
-                  >
-                    <LogOut aria-hidden size={16} />
-                    {!compact && "Disconnect"}
-                  </Button>
-                )}
+                <Stack direction="horizontal" align="center" gap="control">
+                  <ThemeMenu iconOnly={compact && Boolean(role) && !isGateway} />
+                  {role && !isGateway && (
+                    <Button
+                      id="sign-out"
+                      aria-label="Disconnect"
+                      title="Disconnect"
+                      size={compact ? "icon" : "default"}
+                      variant="ghost"
+                      onClick={client.disconnect}
+                    >
+                      <LogOut aria-hidden size={16} />
+                      {!compact && "Disconnect"}
+                    </Button>
+                  )}
+                </Stack>
               </Stack>
             </Container>
             <Separator />
@@ -82,7 +86,10 @@ export function Dashboard({ client }: IClientProps) {
                   <Text role="status">Connecting…</Text>
                 </Stack>
               ) : isGateway ? (
-                <Button onClick={() => location.reload()}>Reload</Button>
+                <Button onClick={() => location.reload()}>
+                  <RefreshCw size={16} aria-hidden />
+                  Reload
+                </Button>
               ) : (
                 <Card id="auth">
                   <CardHeader>

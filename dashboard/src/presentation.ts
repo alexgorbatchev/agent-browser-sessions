@@ -3,7 +3,7 @@ import type { ISession, IState } from "./types";
 
 interface IPresentation {
   mode: string;
-  variant?: "destructive" | "success" | "outline" | "warning" | "secondary";
+  variant?: "destructive" | "success" | "warning" | "secondary";
   title?: string;
   message?: string;
   meta?: string;
@@ -136,7 +136,7 @@ export function describe(state: IState, session?: ISession): IPresentation {
   if (!canWatch(session, role))
     return {
       mode: names[session.status],
-      variant: "outline",
+      variant: "secondary",
       title: "No active browser",
       message: action
         ? "Take control to open this browser, or wait for an agent."

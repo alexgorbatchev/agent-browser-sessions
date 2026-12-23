@@ -80,6 +80,23 @@ export function changeText(send: SendInput, previous: string, value: string) {
   if (prefix < next.length) send({ type: "text", text: next.slice(prefix).join("") });
 }
 
+// While the phone view is open, an extra history entry turns the device's Back into the remote page's Back.
+// Once the view closes that entry means nothing, so the next Back passes straight through it.
+let skipEntry: Listener | undefined;
+function stopSkipping() {
+  if (skipEntry) window.removeEventListener("popstate", skipEntry);
+  skipEntry = undefined;
+}
+function skipNextBack() {
+  const { href } = location;
+  stopSkipping();
+  skipEntry = () => {
+    stopSkipping();
+    if (location.href === href) history.back();
+  };
+  window.addEventListener("popstate", skipEntry);
+}
+
 export const connectMobile: ConnectMobile = ({ id, canvas, receive, disconnected, clearInput }) => {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(protocol + "//" + location.host + "/desktop/" + encodeURIComponent(id) + "/mobile");
@@ -90,6 +107,7 @@ export const connectMobile: ConnectMobile = ({ id, canvas, receive, disconnected
   let sequence = 0;
   let canBack = false;
   let sentinel = Boolean(history.state?.mobileNav);
+  stopSkipping();
   const back = () => {
     if (!sentinel) return;
     sentinel = false;
@@ -155,6 +173,7 @@ export const connectMobile: ConnectMobile = ({ id, canvas, receive, disconnected
     close: () => {
       sequence++;
       window.removeEventListener("popstate", back);
+      if (history.state?.mobileNav) skipNextBack();
       window.clearTimeout(debounce);
       observer.disconnect();
       gestures();

@@ -20,8 +20,8 @@ import {
   Stack,
   Text,
 } from "@alexgorbatchev/shadcn";
-import { ArrowLeft, ChevronDown, RefreshCw } from "lucide-react";
-import { useState, useEffect } from "react";
+import { ArrowLeft, ChevronDown, ListFilter, RefreshCw } from "lucide-react";
+import { useState, useEffect, useLayoutEffect } from "react";
 import { errorText, statusOf } from "../api";
 import { dateText, clockText } from "../format";
 import type { IAudit, IEvent } from "../types";
@@ -95,6 +95,9 @@ export function Activity({ client, id, label }: IActivityProps) {
       current = false;
     };
   }, [category, client, id, query]);
+  useLayoutEffect(() => {
+    void window.scrollTo(0, 0);
+  }, []);
   const load = (before = 0) => {
     if (!before) setPage({ events: [], next_before: null });
     setError("");
@@ -145,12 +148,30 @@ export function Activity({ client, id, label }: IActivityProps) {
         {error && (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
+            <Button variant="outline" onClick={() => load(query.before)}>
+              <RefreshCw size={16} aria-hidden />
+              Try again
+            </Button>
           </Alert>
         )}
         {!error && !loading && !page.events.length && (
-          <Text role="status" tone="muted">
-            No activity recorded.
-          </Text>
+          <Stack align="start" gap="panel-sm">
+            <Text role="status" tone="muted">
+              {category ? "No activity of this type." : "No activity recorded."}
+            </Text>
+            {category && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setCategory("");
+                  load();
+                }}
+              >
+                <ListFilter size={16} aria-hidden />
+                Show all activity
+              </Button>
+            )}
+          </Stack>
         )}
         <Stack render={<ol />} id="activity-events" aria-label="Audit events" gap="panel-sm">
           {page.events.map((event, index) => (
@@ -173,7 +194,7 @@ export function Activity({ client, id, label }: IActivityProps) {
                         : event.outcome === "needs_sign_in"
                           ? "warning"
                           : event.status === 204
-                            ? "outline"
+                            ? "secondary"
                             : "success"
                     }
                   >

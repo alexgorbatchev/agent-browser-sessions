@@ -1,4 +1,4 @@
-import { Badge, Grid, Heading, Item, ItemContent, ItemMedia, Stack, Text } from "@alexgorbatchev/shadcn";
+import { Badge, Grid, Item, ItemContent, Stack, Text } from "@alexgorbatchev/shadcn";
 import { FramedImage } from "@alexgorbatchev/shadcn/image-viewer";
 import { LockKeyhole, Monitor, MonitorPause } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -81,9 +81,7 @@ export function SessionCard({ session, client, role, canPreview }: ISessionCardP
         ? "warning"
         : status === "active"
           ? "success"
-          : status === "private"
-            ? "secondary"
-            : "outline";
+          : "secondary";
   return (
     <Item
       data-testid="SessionCard"
@@ -93,18 +91,26 @@ export function SessionCard({ session, client, role, canPreview }: ISessionCardP
     >
       <ItemContent>
         <Stack gap="panel-sm">
-          <Stack direction="horizontal" align="center" gap="panel-sm">
-            <ItemMedia variant="icon">
-              {hidden ? <LockKeyhole aria-hidden /> : running ? <Monitor aria-hidden /> : <MonitorPause aria-hidden />}
-            </ItemMedia>
-            <Stack gap="none" grow>
-              <Heading level={2} size="base">
-                {session.label}
-              </Heading>
-              <Text size="sm" tone="muted">
-                {previewLabel(session, role)}
-              </Text>
-            </Stack>
+          <Stack gap="control">
+            <Text
+              render={<h2 />}
+              size="base"
+              weight="semibold"
+              startEnhancer={
+                hidden ? (
+                  <LockKeyhole size={16} aria-hidden />
+                ) : running ? (
+                  <Monitor size={16} aria-hidden />
+                ) : (
+                  <MonitorPause size={16} aria-hidden />
+                )
+              }
+            >
+              {session.label}
+            </Text>
+            <Text size="sm" tone="muted">
+              {previewLabel(session, role)}
+            </Text>
           </Stack>
           <Stack direction="horizontal" wrap gap="panel-sm" align="center">
             <Badge variant={variant}>{names[status]}</Badge>
@@ -132,7 +138,7 @@ export function SessionCard({ session, client, role, canPreview }: ISessionCardP
                   </Text>
                   <Text tabular size="sm">
                     {value === undefined || value === null ? (
-                      "—"
+                      "No record"
                     ) : (
                       <time dateTime={new Date(value * 1000).toISOString()}>{dateText(value)}</time>
                     )}
