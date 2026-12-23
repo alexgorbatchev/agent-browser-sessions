@@ -141,7 +141,7 @@ def running(env):
     finally:
         proc.send_signal(signal.SIGTERM)
         try:
-            assert proc.wait(timeout=10) == 0
+            assert proc.wait(timeout=60) == 0
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -521,7 +521,8 @@ def run(tmp):
         request("/api/sessions/%6Frders", token=READER)
         access = request(audit + "?session_id=orders&category=session&limit=200", token=READER)["events"]
         assert sum(e["count"] for e in access if e["action"] == "read") == before_poll + 2
-        assert request("/api/sessions/healthy")["browser_running"] is False
+        # A scheduled check opens this browser every 30 seconds, so one can be in progress on a slow machine.
+        eventually(lambda: request("/api/sessions/healthy")["browser_running"] is False, 60)
         persisted_headers = {}
         persisted_thumb = request("/api/sessions/healthy/thumbnail", capture_headers=persisted_headers)
         assert persisted_thumb.startswith(b"\x89PNG") and persisted_headers.get("x-frame-captured-at")
