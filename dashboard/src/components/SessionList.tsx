@@ -75,7 +75,8 @@ export function SessionList({ client, state }: IPageProps) {
             </Stack>
           }
         />
-        <Stack direction="horizontal" align="center" wrap gap="panel-sm">
+        {/* On a phone the search takes its own row; beside the count and the archive link it is too narrow to read. */}
+        <Stack direction={{ base: "vertical", sm: "horizontal" }} gap="panel-sm">
           {group.length > 0 && (
             <Stack grow>
               <InputGroup>
@@ -109,22 +110,24 @@ export function SessionList({ client, state }: IPageProps) {
               </InputGroup>
             </Stack>
           )}
-          {hasLoaded && (
-            <Text id="summary" tone="muted" aria-live="polite">
-              {search ? rows.length + " of " + total : total}
-            </Text>
-          )}
-          {(isArchive || otherCount > 0) && (
-            <ButtonLink
-              id="show-archive"
-              variant="ghost"
-              href={isArchive ? "#/" : "#/archive"}
-              onClick={() => client.filter("")}
-            >
-              <Archive size={16} aria-hidden />
-              {isArchive ? "All sessions" : "Archive (" + otherCount + ")"}
-            </ButtonLink>
-          )}
+          <Stack direction="horizontal" align="center" justify="between" gap="panel-sm">
+            {hasLoaded && (
+              <Text id="summary" tone="muted" aria-live="polite">
+                {search ? rows.length + " of " + total : total}
+              </Text>
+            )}
+            {(isArchive || otherCount > 0) && (
+              <ButtonLink
+                id="show-archive"
+                variant="ghost"
+                href={isArchive ? "#/" : "#/archive"}
+                onClick={() => client.filter("")}
+              >
+                <Archive size={16} aria-hidden />
+                {isArchive ? "All sessions" : "Archive (" + otherCount + ")"}
+              </ButtonLink>
+            )}
+          </Stack>
         </Stack>
         {!hasLoaded && !listError && (
           <Stack role="status" direction="horizontal" align="center" justify="center" padding="section" gap="control">

@@ -2,3 +2,8 @@
 @import "@alexgorbatchev/shadcn/theme.css";
 @import "@alexgorbatchev/shadcn/sources/core.css";
 @import "@alexgorbatchev/shadcn/sources/image-viewer.css";
+
+/* Enlarged tap areas of buttons at the screen edge reach past it; clip them so the page cannot scroll sideways. */
+#root {
+  overflow-x: clip;
+}
