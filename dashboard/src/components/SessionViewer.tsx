@@ -38,11 +38,12 @@ import {
   Shrink,
   Smartphone,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { canWatch, signInStateText, siteHost, stopped } from "../format";
 import { describe } from "../presentation";
 import { MobileViewer } from "./MobileViewer";
+import { RemoteFrame } from "./RemoteFrame";
 import { SessionStatus } from "./SessionStatus";
 import type { IPageProps } from "./types";
 
@@ -65,7 +66,6 @@ export function SessionViewer({ client, state }: IPageProps) {
   const [pan, setPan] = useState(false);
   const [phone, setPhone] = useState(narrow);
   const [fullscreen, setFullscreen] = useState(false);
-  const frame = useRef<HTMLIFrameElement>(null);
   const display = describe(state, session);
   const live = !display.title;
   const mobile = live && hasControl && phone;
@@ -83,13 +83,6 @@ export function SessionViewer({ client, state }: IPageProps) {
   const inHeader = live || (!isHandoff && (showStatus || display.busy));
   const compact = narrow && mobile;
   const managing = !isHandoff && role === "operator" && session && stopped(session.status);
-  useEffect(() => {
-    if (!fullSize) return;
-    const viewport = frame.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
-    if (!viewport) return;
-    if (!isHandoff) viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
-    if (panning) viewport.focus({ preventScroll: true });
-  }, [fullSize, isHandoff, panning]);
   const activityUrl = session && !isHandoff ? "#/sessions/" + encodeURIComponent(session.id) + "/activity" : undefined;
   const toggleStatus = () => setShowStatus(!showStatus);
   const toggleDevice = () => {
@@ -109,14 +102,14 @@ export function SessionViewer({ client, state }: IPageProps) {
     <Button
       id="control"
       onClick={client.control}
-      disabled={isChanging}
+      loading={isChanging}
       fullWidth={narrow && inHeader && !live}
       aria-label={action}
       title={
         !hasControl && session?.status === "active" ? "End the current agent lease and enter private control" : action
       }
     >
-      {isChanging ? <Spinner /> : <ControlIcon size={16} aria-hidden />}
+      <ControlIcon size={16} aria-hidden />
       {compact ? "Done" : action}
     </Button>
   );
@@ -185,8 +178,8 @@ export function SessionViewer({ client, state }: IPageProps) {
                 </ButtonLink>
               )}
               {!iconOnly && live && (
-                <Button variant="ghost" disabled={isChanging || isReconnecting} onClick={client.reconnect}>
-                  {isReconnecting ? <Spinner /> : <Plug size={16} aria-hidden />}
+                <Button variant="ghost" disabled={isChanging} loading={isReconnecting} onClick={client.reconnect}>
+                  <Plug size={16} aria-hidden />
                   Reconnect
                 </Button>
               )}
@@ -304,16 +297,12 @@ export function SessionViewer({ client, state }: IPageProps) {
         >
           {/* Mount one frame per address. Changing src would add an entry to the page history and trap Back. */}
           {url && (
-            <iframe
-              id="desktop"
+            <RemoteFrame
               key={viewerKey + url}
-              ref={frame}
-              src={url}
-              title="Selkies remote browser"
-              allow="clipboard-read; clipboard-write; fullscreen"
-              width={fullSize ? 1280 : "100%"}
-              height={fullSize ? 800 : "100%"}
-              inert={panning}
+              url={url}
+              isFullSize={fullSize}
+              isPanning={panning}
+              isCentered={!isHandoff}
             />
           )}
           {!live && (

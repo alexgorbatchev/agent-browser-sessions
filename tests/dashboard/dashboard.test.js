@@ -443,7 +443,12 @@ test("operator creates a profile, explicitly takes, reconnects, and releases con
   assert.equal(await frameReceivesInput(page), false);
   await page.getByRole("button", {name: "Interact", exact: true}).click();
   assert.equal(await frameReceivesInput(page), true);
-  assert.ok((await page.locator("#control").boundingBox()).height >= 44);
+  // The button is painted smaller than its touch target, so measure where a tap reaches it.
+  assert.ok(await page.locator("#control").evaluate(button => {
+    const box = button.getBoundingClientRect();
+    return [-21, 21].every(offset =>
+      button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2 + offset)));
+  }));
   await page.setViewportSize({width: 1280, height: 800});
   await page.getByRole("button", {name: "Reconnect"}).click();
   await t.waitFor(() => assert.equal(state.desktopLoads, 2));
