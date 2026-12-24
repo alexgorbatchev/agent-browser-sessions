@@ -86,10 +86,12 @@ export function Dashboard({ client }: IClientProps) {
                   <Text role="status">Connecting…</Text>
                 </Stack>
               ) : isGateway ? (
-                <Button onClick={() => location.reload()}>
-                  <RefreshCw size={16} aria-hidden />
-                  Reload
-                </Button>
+                <Stack align="center">
+                  <Button onClick={() => location.reload()}>
+                    <RefreshCw size={16} aria-hidden />
+                    Reload
+                  </Button>
+                </Stack>
               ) : (
                 <Card id="auth">
                   <CardHeader>
