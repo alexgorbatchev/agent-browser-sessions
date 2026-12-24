@@ -1,0 +1,226 @@
+{
+  "A01": {
+    "src/components/Activity.tsx#<PageHeader": "c270c24c9fc4"
+  },
+  "A02": {
+    "src/components/Activity.tsx#const categories = [": "8f8a077b1f97",
+    "src/components/Activity.tsx#<SelectContent>": "f6862a17827f"
+  },
+  "A03": {
+    "src/components/Activity.tsx#{page.events.map(": "46910f18865c"
+  },
+  "A04": {
+    "src/components/Activity.tsx#const outcomes = {": "9ef5a3437c94",
+    "src/components/Activity.tsx#event.outcome === \"failed\" ||": "5414f5878de7"
+  },
+  "A05": {
+    "src/components/Activity.tsx#function reason(": "0c4d962fc8e4"
+  },
+  "A06": {
+    "src/components/Activity.tsx#{page.next_before !== null && (": "6dad3fd18e03"
+  },
+  "A07": {
+    "src/components/Activity.tsx#{!error && !loading && !page.events.length && (": "e2411d93e167"
+  },
+  "A08": {
+    "src/components/Activity.tsx#{error && (": "b7cc03fff7ce"
+  },
+  "E01": {
+    "src/components/SessionEditor.tsx#<FormDialog": "d454223c6a2b"
+  },
+  "E02": {
+    "src/components/SessionEditor.tsx#<AccordionItem value=\"checks\">": "2840a2f72177"
+  },
+  "E03": {
+    "src/components/SessionEditor.tsx#<FormDialog": "d454223c6a2b"
+  },
+  "E04": {
+    "src/components/SessionEditor.tsx#error && (": "0cd047218300",
+    "src/components/SessionEditor.tsx#function reveal": "03ab735aa501"
+  },
+  "H01": {
+    "src/components/Dashboard.tsx#<Card id=\"auth\">": "d49d615ea35c"
+  },
+  "H02": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (attempt?.phase === \"opening\")": "b85b13d9105a"
+  },
+  "H03": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (attempt?.phase === \"failed\")": "1a9acd09e86c"
+  },
+  "H04": {
+    "src/components/SessionViewer.tsx#{!fullscreen && (": "1f27fc1ab469",
+    "src/presentation.ts#if (hasControl)": "027e531511d2"
+  },
+  "H05": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#mode: \"Handed back\"": "29d9e2cc5e24",
+    "src/presentation.ts#const title =": "08f5a0aca344"
+  },
+  "H06": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#title: \"Sign-in is open in another tab\"": "316eb124301f"
+  },
+  "H07": {
+    "src/components/Dashboard.tsx#location.reload()": "48f0a53d032e",
+    "src/client.ts#private signOut(": "a0c7190b1e33"
+  },
+  "M01": {
+    "src/components/SessionList.tsx#{!hasLoaded && !listError && (": "23d6367e6e44"
+  },
+  "M02": {
+    "src/components/MobileViewer.tsx#<Sheet open={tabsOpen}": "00cea1b7dfcd"
+  },
+  "P01": {
+    "src/components/MobileViewer.tsx#{fullscreen ? (": "2ff5d08eee60"
+  },
+  "P02": {
+    "src/components/MobileViewer.tsx#<Stack id=\"mobile-stage\"": "a81f4db1d511",
+    "src/mobile.ts#export const connectMobile": "8d71f99a934c"
+  },
+  "P03": {
+    "src/components/MobileViewer.tsx#{(!fullscreen || keyboard) && (": "84a4e4f0b987"
+  },
+  "P04": {
+    "src/components/MobileViewer.tsx#<Sheet open={tabsOpen}": "00cea1b7dfcd"
+  },
+  "P05": {
+    "src/components/MobileViewer.tsx#{selection && (": "45852281d5c3"
+  },
+  "P06": {
+    "src/components/MobileViewer.tsx#{fullscreen ? (": "2ff5d08eee60"
+  },
+  "P07": {
+    "src/components/MobileViewer.tsx#{disconnected ?": "1e510f667a6d"
+  },
+  "S01": {
+    "src/components/Dashboard.tsx#{!viewer && (": "20ae7e670cf0"
+  },
+  "S02": {
+    "src/components/ThemeMenu.tsx": "c8ba1bd8eca0"
+  },
+  "S03": {
+    "src/components/SessionList.tsx#<PageHeader": "52c9ed85ea5f"
+  },
+  "S04": {
+    "src/components/SessionList.tsx#<InputGroup>": "0a31634a62c3",
+    "src/components/SessionList.tsx#<Text id=\"summary\"": "24157879bf6e"
+  },
+  "S05": {
+    "src/components/SessionList.tsx#{(isArchive || otherCount > 0) && (": "bc44508c1af5"
+  },
+  "S06": {
+    "src/components/SessionCard.tsx": "bfb7dd84fcd2"
+  },
+  "S07": {
+    "src/components/SessionCard.tsx#const variant =": "2a06b35f2833",
+    "src/format.ts#export const names": "ca38d94bd3f3"
+  },
+  "S08": {
+    "src/components/SessionCard.tsx#{preview && (": "9e2b7b52403c"
+  },
+  "S09": {
+    "src/components/SessionCard.tsx#function previewLabel": "3b7ff87949d9",
+    "src/format.ts#export const masked": "88d799133c6d"
+  },
+  "S10": {
+    "src/components/SessionCard.tsx#const times = [": "61795f598972",
+    "src/components/SessionCard.tsx#<Grid columns={2}": "1014f1125609"
+  },
+  "S11": {
+    "src/components/SessionList.tsx#{!hasLoaded && !listError && (": "23d6367e6e44"
+  },
+  "S12": {
+    "src/components/SessionList.tsx#{hasLoaded && !listError && !rows.length && (": "a4d974d934bf"
+  },
+  "S13": {
+    "src/components/SessionList.tsx#const empty = group.length": "c42f5f957d68",
+    "src/components/SessionList.tsx#{hasLoaded && !listError && !rows.length && (": "a4d974d934bf"
+  },
+  "S14": {
+    "src/components/SessionList.tsx#{!hasLoaded && listError && (": "0cacd121900e"
+  },
+  "S15": {
+    "src/components/Dashboard.tsx#{warning && (": "b5d8e220d036"
+  },
+  "S16": {
+    "src/components/SessionList.tsx#title={isArchive": "46f4a158988c",
+    "src/components/SessionList.tsx#<Grid minColumnWidth=\"lg\"": "a6c133fed306"
+  },
+  "V01": {
+    "src/components/SessionViewer.tsx#{!fullscreen && (": "1f27fc1ab469"
+  },
+  "V02": {
+    "src/components/SessionViewer.tsx#id=\"mode\"": "17edbd5142cd",
+    "src/presentation.ts#export function describe(": "3f6b403f6420"
+  },
+  "V03": {
+    "src/components/SessionViewer.tsx#{!iconOnly && session && info && (": "16c9ffca3fc9",
+    "src/components/SessionViewer.tsx#const info = isHandoff": "76364f962023"
+  },
+  "V04": {
+    "src/components/SessionViewer.tsx#id=\"viewer-actions\"": "3dbfd7440a66"
+  },
+  "V05": {
+    "src/components/SessionViewer.tsx#{hasMenu && (": "d46fc17d6689"
+  },
+  "V06": {
+    "src/components/RemoteFrame.tsx": "5d0ae1074862",
+    "src/components/SessionViewer.tsx#<RemoteFrame": "d2cda6c7274f"
+  },
+  "V07": {
+    "src/components/SessionViewer.tsx#const control = action && (": "bc55d5eb424c",
+    "src/components/SessionViewer.tsx#const ControlIcon =": "fb8fc255a674"
+  },
+  "V08": {
+    "src/components/SessionViewer.tsx#{narrow && !mobile && (url ||": "a901c47b76cd"
+  },
+  "V09": {
+    "src/components/SessionStatus.tsx#const entries = [": "8290a91262bc",
+    "src/components/SessionStatus.tsx#<Grid columns={{ base: 2": "4a300e3aeb75"
+  },
+  "V10": {
+    "src/components/SessionStatus.tsx#{session && !state.view.isHandoff": "87217207deaf"
+  },
+  "V11": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#title: \"Connecting live viewer…\"": "3c1cbb72ba9f"
+  },
+  "V12": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (!canWatch(session, role))": "525930c10906"
+  },
+  "V13": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#title: \"Private control active\"": "d595afdaa576"
+  },
+  "V14": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (stopped(session.status))": "452f09de4236"
+  },
+  "V15": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (stopped(session.status))": "452f09de4236"
+  },
+  "V16": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (expired)": "8da604deab0b"
+  },
+  "V17": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (watchError)": "91beb06d2891"
+  },
+  "V18": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (masked(session.status, role))": "9ec9dbfe721b"
+  },
+  "V19": {
+    "src/components/SessionViewer.tsx#{!live && (": "b502ccf87a03",
+    "src/presentation.ts#if (!session || !hasLoaded)": "a6506956c4dd"
+  },
+  "shared": {
+    "src/styles.css": "46bbdc48798a",
+    "package.json#\"@alexgorbatchev/shadcn\"": "659e61433569"
+  }
+}

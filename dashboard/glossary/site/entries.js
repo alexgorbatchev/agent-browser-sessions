@@ -2,7 +2,7 @@
 export const title = "Browser Sessions Glossary";
 export const intro =
   "Use a name or code to ask for changes, like “Make S06 more compact.” Each example lists what you can adjust. All sessions and web pages shown are made up.";
-export const app = { name: "Browser sessions", href: "https://github.com/alexgorbatchev/agent-browser-sessions" };
+export const app = { name: "Browser sessions" };
 
 // The part of the interface each example shows, in CSS pixels.
 export const size = { width: 480, height: 288 };
@@ -28,8 +28,9 @@ export const entries = [
     description:
       "The strip above the session list and the activity page, with the home link, the theme menu and Disconnect. Disconnect is absent when an identity provider signs you in.",
     adjustments: [
-      ["Height", "The space above and below its buttons."],
-      ["Button labels", "Whether narrow windows show words or only icons."],
+      ["Width", "Its contents line up with the cards; they could reach the window's edges."],
+      ["On a phone", "Theme and Disconnect shrink to icons when both are shown; the home link could shrink too."],
+      ["Scrolling", "It leaves with the page; it could stay in view."],
     ],
     keywords: "header navigation logo home sign out log out",
   },
@@ -38,8 +39,8 @@ export const entries = [
     name: "Theme menu",
     description: "Opens from Theme in the top bar and switches between the system, light and dark looks.",
     adjustments: [
-      ["Choices", "Which themes are offered, and their order."],
-      ["Selected mark", "How the current theme stands out."],
+      ["Form", "A menu that opens; one button could step through the three looks."],
+      ["Button icon", "It shows the chosen look; it could show the look in effect when System is chosen."],
     ],
     keywords: "dark mode light mode appearance dropdown",
   },
@@ -48,8 +49,8 @@ export const entries = [
     name: "List heading",
     description: "The page title with the Activity and New session buttons beside it.",
     adjustments: [
-      ["Title size", "How strongly the page name leads."],
-      ["Main button", "Which action has the filled color."],
+      ["Main action", "New session is the filled button; Activity could be equal to it."],
+      ["Session count", "It sits in the row below; it could follow the title."],
     ],
     keywords: "sessions title create add button",
   },
@@ -59,8 +60,9 @@ export const entries = [
     description:
       "Filters the cards by name or ID while you type. The count beside it shows how many match, and the cross clears the text.",
     adjustments: [
-      ["Width", "How the field shares its row with the count."],
-      ["Count wording", "What the text beside the field says while filtering."],
+      ["What it searches", "Names and IDs; it could include the website and the controller."],
+      ["Leaving", "The text stays when you open a session and return; it could clear."],
+      ["Shortcut", "You click into it; a key could move there."],
     ],
     keywords: "filter find query summary number",
   },
@@ -70,8 +72,8 @@ export const entries = [
     description:
       "Leads to the archived sessions and shows how many there are. It appears only when at least one session is archived.",
     adjustments: [
-      ["Placement", "Where it sits in the search row."],
-      ["Prominence", "How much it looks like a button."],
+      ["Placement", "At the end of the search row; it could sit beside Activity."],
+      ["Empty archive", "It is absent; it could stay with a zero."],
     ],
     keywords: "archived hidden sessions counter",
   },
@@ -81,8 +83,9 @@ export const entries = [
     description:
       "One session in the list: its name, who controls it, its status, a preview of its browser and two times. Click it to open the session.",
     adjustments: [
-      ["Width", "How many cards fit in a row."],
-      ["Density", "The space between the parts of a card."],
+      ["Columns", "As many as fit the window; the cards could be a list with one row each."],
+      ["Order", "Sessions that need you come first; it could be the last used."],
+      ["Height", "Each card is as tall as its content; cards in a row could match."],
     ],
     keywords: "tile item profile account",
   },
@@ -92,8 +95,8 @@ export const entries = [
     description:
       "The colored label on a card: Active, Idle, Needs sign-in, Check failed, Private control, Paused or Archived. Green is in use, amber needs you and red has failed.",
     adjustments: [
-      ["Colors", "Which states share a color."],
-      ["Wording", "The name of each state."],
+      ["Emphasis", "Every state has a badge; Idle could go without one."],
+      ["Placement", "Below the name; it could sit in the card's corner."],
     ],
     keywords: "state tag pill chip label",
   },
@@ -103,8 +106,9 @@ export const entries = [
     description:
       "The small picture of the session's browser on its card. It updates about once a second while the browser is in use. An idle session keeps its last picture, with the time it was captured.",
     adjustments: [
-      ["Size", "How much of the card it fills."],
-      ["Caption", "When the capture time is shown."],
+      ["Size", "It fills the card's width; it could be a small picture beside the name."],
+      ["Idle sessions", "The last picture stays; it could be dimmed to look old."],
+      ["Rate", "About once a second while visible; it could be slower to save traffic."],
     ],
     keywords: "thumbnail screenshot image captured",
   },
@@ -114,8 +118,8 @@ export const entries = [
     description:
       "A card with a padlock and no preview, used while a session is under private control, paused or archived, or needs a sign-in you may not do.",
     adjustments: [
-      ["Padlock", "The icon that marks a hidden browser."],
-      ["Explanation", "The line below the name that says why."],
+      ["Preview space", "It collapses, so the card is short; it could stay as a gray box with the padlock."],
+      ["Icon", "The same padlock for every reason; paused could have its own."],
     ],
     keywords: "private hidden protected lock",
   },
@@ -124,8 +128,8 @@ export const entries = [
     name: "Access times",
     description: "When the session was last used and when its page was last refreshed, in your local time.",
     adjustments: [
-      ["Format", "Full date and time, or a relative time."],
-      ["Columns", "Whether the two times sit side by side."],
+      ["Format", "Date and time; it could say how long ago."],
+      ["Number", "Two times are shown; the card could keep only the last access."],
     ],
     keywords: "last accessed last refreshed date timestamp",
   },
@@ -134,8 +138,8 @@ export const entries = [
     name: "Loading list",
     description: "Shown below the list heading until the first list of sessions arrives.",
     adjustments: [
-      ["Wording", "The text beside the spinner."],
-      ["Placeholder", "A spinner, or outlines of the cards to come."],
+      ["Form", "A spinner with text; it could be outlines of the cards to come."],
+      ["Delay", "It appears at once; it could wait a moment so that fast loads don't flash."],
     ],
     keywords: "loading sessions spinner wait progress skeleton",
   },
@@ -144,8 +148,8 @@ export const entries = [
     name: "No matches",
     description: "Replaces the cards when the search finds nothing, with a button that clears the search.",
     adjustments: [
-      ["Button", "The wording of the way back to all sessions."],
-      ["Height", "How much space the message takes."],
+      ["Way back", "A button below the message; the cross in the field could be enough."],
+      ["Archived matches", "They are not mentioned; the message could offer them."],
     ],
     keywords: "empty search no results nothing found",
   },
@@ -155,8 +159,8 @@ export const entries = [
     description:
       "The empty list before the first session exists. The search field is absent until there is a session to find.",
     adjustments: [
-      ["Wording", "What a new operator reads first."],
-      ["Next step", "Whether it offers a New session button."],
+      ["Next step", "New session stays in the heading; the message could hold a button too."],
+      ["Help", "One line only; it could explain what a session is for."],
     ],
     keywords: "empty state first run blank no sessions connected",
   },
@@ -165,8 +169,8 @@ export const entries = [
     name: "List error",
     description: "Replaces the cards when the first list can't be loaded. It retries by itself.",
     adjustments: [
-      ["Detail", "How much of the cause is shown."],
-      ["Color", "How alarming it looks."],
+      ["Retry", "It happens by itself; a button could do it at once."],
+      ["Heading buttons", "New session stays available; it could be disabled until the service answers."],
     ],
     keywords: "failed couldn't load sessions offline unreachable",
   },
@@ -176,8 +180,8 @@ export const entries = [
     description:
       "A red message across the page. It appears when an update fails after the page has loaded, or when an action is refused, and what was already loaded stays in place.",
     adjustments: [
-      ["Placement", "Below the top bar, or floating over the page."],
-      ["Color", "How strongly it stands out."],
+      ["Placement", "It pushes the page down; it could float over it."],
+      ["Closing", "It stays until the cause is gone or you move on; it could have a close button."],
     ],
     keywords: "alert notice couldn't refresh stale toast",
   },
@@ -186,8 +190,8 @@ export const entries = [
     name: "Archive page",
     description: "The list of archived sessions. All sessions leads back, and opening a card lets you restore it.",
     adjustments: [
-      ["Card content", "Which details matter for an archived session."],
-      ["Way back", "Where the All sessions link sits."],
+      ["Cards", "The same as in the session list; they could be compact rows."],
+      ["Restoring", "You open the session first; the card could have a Restore button."],
     ],
     keywords: "archived restore old sessions",
   },
@@ -197,8 +201,9 @@ export const entries = [
     name: "New session form",
     description: "The dialog behind New session. It asks for a name, an ID and the page the browser starts from.",
     adjustments: [
-      ["Width", "The room for long addresses."],
-      ["Field order", "What is asked first."],
+      ["Form", "A dialog over the list; it could be a page of its own."],
+      ["Session ID", "You type it; it could be suggested from the name."],
+      ["Checks", "Folded away at the end; they could be a second step."],
     ],
     keywords: "create session dialog modal popup add account",
   },
@@ -208,8 +213,9 @@ export const entries = [
     description:
       "The folding part of the form that sets how often a page is revisited and which element proves you are signed in. It starts closed for a new session.",
     adjustments: [
-      ["Starting state", "Open or closed when the form appears."],
-      ["Examples", "The sample text inside the empty fields."],
+      ["Starting state", "Closed for a new session and open for an existing one; it could always be open."],
+      ["Interval", "A number of seconds; it could be a choice such as every 15 minutes."],
+      ["Testing", "The element is only tried by a check; a button could try it here."],
     ],
     keywords: "accordion interval selector refresh collapse",
   },
@@ -219,8 +225,8 @@ export const entries = [
     description:
       "The same dialog for an existing session. The ID can't be changed, the check page is added and the scheduled checks start open.",
     adjustments: [
-      ["Read-only ID", "How clearly it differs from fields you can edit."],
-      ["Help text", "The explanation below the last field."],
+      ["Read-only ID", "A gray field; it could be plain text below the title."],
+      ["Saving", "Everything at once with Save changes; each field could save by itself."],
     ],
     keywords: "settings change rename dialog modal",
   },
@@ -230,8 +236,8 @@ export const entries = [
     description:
       "Appears below the fields when the form can't be saved. It gives the reason and says that your entries are still there.",
     adjustments: [
-      ["Wording", "How the reason and the reassurance read."],
-      ["Placement", "Below the fields or at the top of the form."],
+      ["Placement", "After the last field; it could sit beside the field at fault."],
+      ["Scrolling", "The form scrolls to it; it could stay fixed above the buttons."],
     ],
     keywords: "not saved failed validation conflict alert",
   },
@@ -242,8 +248,9 @@ export const entries = [
     description:
       "The bar above an open session: the way back, the name, the current mode and the actions. This is its medium-width form, which folds some actions into a menu.",
     adjustments: [
-      ["Height", "The space it takes from the browser below."],
-      ["Folding", "The window width at which actions move into the menu."],
+      ["Folding", "Reconnect and Activity move to the menu on medium windows; Status could follow them."],
+      ["Name", "It takes the free space and is cut off when long; it could wrap."],
+      ["Visibility", "It always shows; it could hide while you work in the browser."],
     ],
     keywords: "header viewer top controls",
   },
@@ -253,8 +260,8 @@ export const entries = [
     description:
       "Says what you are doing with the open session, such as Watching, Private control, Connecting or Locked. Phones leave it out, except on a sign-in link.",
     adjustments: [
-      ["Wording", "The name of each mode."],
-      ["Colors", "Which modes stand out."],
+      ["Phones", "It is left out during private control and while watching; it could be a colored dot."],
+      ["Placement", "Beside the actions; it could follow the session's name."],
     ],
     keywords: "watching state label live tag",
   },
@@ -264,8 +271,8 @@ export const entries = [
     description:
       "The gray text beside the mode badge on a wide window. It names who controls the browser, or the sign-in state when nobody does.",
     adjustments: [
-      ["Length", "Where a long name is cut off."],
-      ["Content", "Which fact is worth this place."],
+      ["Content", "One fact, the controller or the sign-in state; it could show both."],
+      ["Narrow windows", "It disappears; it could move below the name."],
     ],
     keywords: "agent name owner details info",
   },
@@ -275,8 +282,8 @@ export const entries = [
     description:
       "The buttons at the right of the toolbar on a wide window: Status, Activity, Reconnect and the control button.",
     adjustments: [
-      ["Order", "Which action sits nearest the edge."],
-      ["Labels", "Words with icons, or icons alone."],
+      ["Order", "The control button is at the end, before Disconnect when that is shown; it could come first."],
+      ["Labels", "Icons with words; it could be icons alone."],
     ],
     keywords: "buttons toolbar right reconnect status",
   },
@@ -286,8 +293,8 @@ export const entries = [
     description:
       "The three-dot menu that holds the toolbar actions a narrower window has no room for. Phones also find the view switch here.",
     adjustments: [
-      ["Contents", "Which actions stay visible in the toolbar."],
-      ["Order", "What comes first."],
+      ["Contents", "Only what the toolbar has no room for; it could always list every action."],
+      ["Phones", "The view switch is in here; it could be a button in the toolbar."],
     ],
     keywords: "ellipsis overflow dots dropdown kebab",
   },
@@ -297,8 +304,8 @@ export const entries = [
     description:
       "The area that shows the session's browser. While you watch it is a live picture, and with control it also takes your clicks and keys.",
     adjustments: [
-      ["Fit", "Whether the browser is scaled to the window."],
-      ["Surround", "The color of the bars beside the browser."],
+      ["Scale", "The browser is fitted to the window; it could be shown at full size with scrolling."],
+      ["Before control", "Clicks do nothing while you watch; a click could offer to take control."],
     ],
     keywords: "live view desktop remote screen stream viewer",
   },
@@ -306,10 +313,10 @@ export const entries = [
     code: "V07",
     name: "Control button",
     description:
-      "The filled button that starts and ends private control. It reads Take control while you watch and Release control while you hold the browser.",
+      "The filled button that starts and ends private control. It reads Take control while you watch and Release control, or Done on a phone, while you hold the browser.",
     adjustments: [
-      ["Color", "Whether ending control looks different from starting it."],
-      ["Wording", "The name of each step."],
+      ["Ending control", "The same filled button as for starting; it could be outlined."],
+      ["Interrupting", "It takes over from an agent at once; it could ask first."],
     ],
     keywords: "take over takeover release done main action",
   },
@@ -319,8 +326,8 @@ export const entries = [
     description:
       "The extra row on a phone that shows the desktop browser. Fit and Full size change the scale, and Pan lets a finger move the picture instead of clicking in it.",
     adjustments: [
-      ["Starting scale", "Fitted or full size when the view opens."],
-      ["Placement", "Above the browser or within reach of the thumb."],
+      ["Row", "It takes a row of its own below the toolbar; it could float over the browser."],
+      ["Moving", "Pan is a mode you switch on; two fingers could always move the picture."],
     ],
     keywords: "zoom fit full size pan interact hand mobile",
   },
@@ -330,8 +337,8 @@ export const entries = [
     description:
       "The facts that Status opens below the toolbar: browser, sign-in, checks, last check, last selector match, controller and site. Unknown facts are left out.",
     adjustments: [
-      ["Columns", "How many facts share a row."],
-      ["Order", "Which fact comes first."],
+      ["Unknown facts", "They are left out; they could stay with a dash."],
+      ["Placement", "It pushes the browser down; it could open beside it."],
     ],
     keywords: "panel info facts broker state",
   },
@@ -341,8 +348,9 @@ export const entries = [
     description:
       "Edit session, Pause and Archive below the status details, with a line on what they do. They are disabled while someone controls the browser.",
     adjustments: [
-      ["Button style", "How much Archive differs from the rest."],
-      ["Explanation", "What the line below the buttons warns about."],
+      ["While controlled", "The buttons are disabled with a line that says why; they could be hidden."],
+      ["Archive", "It acts at once; it could ask first."],
+      ["Reach", "It is behind Status; Edit session could be in the toolbar."],
     ],
     keywords: "edit pause resume archive restore lifecycle",
   },
@@ -351,8 +359,8 @@ export const entries = [
     name: "Connecting screen",
     description: "Fills the stage while the live view of a running browser is being opened.",
     adjustments: [
-      ["Wording", "What the wait is called."],
-      ["Spinner size", "How prominent the wait is."],
+      ["Last picture", "The stage is empty; it could show the last preview, dimmed."],
+      ["Take control", "It stays available during the wait; it could be disabled."],
     ],
     keywords: "loading connecting live viewer wait spinner",
   },
@@ -362,8 +370,8 @@ export const entries = [
     description:
       "Fills the stage when the session has no running browser. The gray line sums up its sign-in and checks, and Take control starts the browser.",
     adjustments: [
-      ["Summary", "Which facts the gray line includes."],
-      ["Last picture", "Whether an old preview is shown instead."],
+      ["Last picture", "The stage is empty; it could show the last preview."],
+      ["Summary", "Sign-in and checks run together in one line; they could be a short list."],
     ],
     keywords: "no active browser empty not running",
   },
@@ -373,8 +381,8 @@ export const entries = [
     description:
       "Fills the stage while another operator has private control. The live picture stays hidden until it is released.",
     adjustments: [
-      ["Explanation", "How much it says about who has control."],
-      ["Icon", "Whether a padlock marks the state."],
+      ["Who", "It says another operator; it could give the name."],
+      ["Request", "You can only wait; a button could ask for control."],
     ],
     keywords: "private control active hidden other operator",
   },
@@ -383,8 +391,8 @@ export const entries = [
     name: "Paused screen",
     description: "Fills the stage of a paused session and offers Resume session.",
     adjustments: [
-      ["Reassurance", "What it says about the saved profile."],
-      ["Button", "How strongly it invites you to resume."],
+      ["Resuming", "One button brings everything back; it could offer to resume without the checks."],
+      ["Since when", "It doesn't say; it could show when the session was paused."],
     ],
     keywords: "session paused resume stopped",
   },
@@ -393,8 +401,8 @@ export const entries = [
     name: "Archived screen",
     description: "Fills the stage of an archived session and offers Restore session.",
     adjustments: [
-      ["Difference", "How clearly it differs from the paused screen."],
-      ["Button", "How strongly it invites you to restore."],
+      ["Difference", "It looks like the paused screen; it could have its own icon."],
+      ["Restoring", "It stays on this page; it could return to the session list."],
     ],
     keywords: "session archived restore",
   },
@@ -404,8 +412,8 @@ export const entries = [
     description:
       "Replaces the browser when your private control ends without you releasing it. You can take control again or go back to watching.",
     adjustments: [
-      ["Main choice", "Which of the two buttons is filled."],
-      ["Explanation", "What it says about why control ended."],
+      ["Main choice", "Take control is filled; Watch live could be."],
+      ["Notice", "A failed return shows the reason twice, in the banner and here; once could be enough."],
     ],
     keywords: "lease lost timeout watch live",
   },
@@ -414,8 +422,8 @@ export const entries = [
     name: "Viewer error",
     description: "Fills the stage when the live view can't be opened, with the reason below the title.",
     adjustments: [
-      ["Color", "How alarming the title looks."],
-      ["Next step", "Whether it offers a way to retry."],
+      ["Retry", "It tries again by itself; it could say so or have a button."],
+      ["Cause", "The service's own words; it could be a plain explanation."],
     ],
     keywords: "viewer unavailable failed broken",
   },
@@ -425,8 +433,8 @@ export const entries = [
     description:
       "What someone without operator rights sees when a session needs a sign-in. The browser is neither shown nor offered.",
     adjustments: [
-      ["Wording", "How it explains who can help."],
-      ["Color", "How urgent it looks."],
+      ["Next step", "It only explains; it could offer to notify an operator."],
+      ["Status", "The sign-in state stays readable under Status; it could be shown here."],
     ],
     keywords: "preview hidden permission delegate agent restricted",
   },
@@ -435,8 +443,8 @@ export const entries = [
     name: "Missing session screen",
     description: "Shown for a link to a session that doesn't exist or that you may not see.",
     adjustments: [
-      ["Way back", "Whether it links to the session list."],
-      ["Wording", "Whether it names the missing ID."],
+      ["Way back", "The arrow in the toolbar; the message could link to the list."],
+      ["Missing ID", "It is only the page's title; the message could name it."],
     ],
     keywords: "session unavailable not found 404 broken link",
   },
@@ -447,8 +455,9 @@ export const entries = [
     description:
       "Back, forward, the page address, reload and full screen for the browser on a phone. A numbered button joins them when several tabs are open.",
     adjustments: [
-      ["Button size", "How easy they are to hit."],
-      ["Address", "How much of it is shown."],
+      ["Placement", "Above the page; it could sit below, near the thumb."],
+      ["Address", "You can only read it; it could take a new address."],
+      ["Tabs", "The number appears with a second tab; it could always show."],
     ],
     keywords: "mobile browser navigation url back forward reload",
   },
@@ -458,8 +467,8 @@ export const entries = [
     description:
       "The web page under private control, laid out for the phone's width. Tap to click and drag with one finger to scroll.",
     adjustments: [
-      ["Width", "The page width that websites see."],
-      ["Sharpness", "The picture's detail against its speed."],
+      ["Layout", "The website sees a phone; it could keep the desktop layout, zoomed out."],
+      ["Zoom", "Two fingers don't enlarge it; they could."],
     ],
     keywords: "mobile viewport canvas remote touch stage",
   },
@@ -469,8 +478,8 @@ export const entries = [
     description:
       "Sends what you type to the page. It takes its hint from the selected field, and its buttons move between fields, delete and press Enter.",
     adjustments: [
-      ["Buttons", "Which keys are offered."],
-      ["Visibility", "Always there, or only when a field is selected."],
+      ["Visibility", "Always there outside full screen; it could appear only when a field is selected."],
+      ["Keys", "Previous, next, delete and Enter; it could add Tab and the arrow keys."],
     ],
     keywords: "keyboard input text enter backspace next field autofill",
   },
@@ -480,8 +489,8 @@ export const entries = [
     description:
       "Slides up from the numbered button in the address bar. It switches between tabs and closes the ones a page has opened.",
     adjustments: [
-      ["Row height", "How many tabs fit without scrolling."],
-      ["Current tab", "How the open tab stands out."],
+      ["Form", "A sheet with a list; it could show a small picture of each tab."],
+      ["First tab", "It can't be closed; it could be, once another is open."],
     ],
     keywords: "tab switcher popup windows drawer",
   },
@@ -491,8 +500,8 @@ export const entries = [
     description:
       "Replaces a web page's dropdown list with large buttons on a phone. The current choice has a tick, and unavailable choices are faded.",
     adjustments: [
-      ["Row height", "How easy the choices are to hit."],
-      ["Tick", "How the current choice is marked."],
+      ["Choosing", "One tap picks and closes when only one choice is allowed; it could wait for Done."],
+      ["Long lists", "Every choice is listed; a search field could shorten it."],
     ],
     keywords: "select dropdown list choose sheet drawer",
   },
@@ -502,8 +511,8 @@ export const entries = [
     description:
       "All that remains above the page in full screen: one button for the typing bar and one that leaves full screen.",
     adjustments: [
-      ["Placement", "Above the page or floating over it."],
-      ["Fading", "Whether they disappear while you read."],
+      ["Room", "They take a row above the page; they could float over it."],
+      ["Fading", "They stay visible; they could disappear while you read."],
     ],
     keywords: "fullscreen exit keyboard toggle immersive",
   },
@@ -513,8 +522,8 @@ export const entries = [
     description:
       "Takes the place of the address when the phone view loses its connection. The page below is then the last picture received, and Reconnect is in the More actions menu.",
     adjustments: [
-      ["Prominence", "Whether the frozen page is dimmed as well."],
-      ["Action", "Whether tapping the message reconnects."],
+      ["Frozen page", "It looks alive; it could be dimmed."],
+      ["Reconnecting", "You open the menu; a tap on the message could do it."],
     ],
     keywords: "disconnected reconnect offline frozen",
   },
@@ -524,8 +533,8 @@ export const entries = [
     name: "Connect form",
     description: "Asks for the access token when no identity provider signs you in.",
     adjustments: [
-      ["Width", "How large the form is on a wide window."],
-      ["Help", "Whether it says where to find the token."],
+      ["Help", "It doesn't say where the token comes from; it could."],
+      ["Remembering", "The token lasts as long as the browser tab; it could stay longer."],
     ],
     keywords: "login log in password credential token",
   },
@@ -535,8 +544,8 @@ export const entries = [
     description:
       "The first thing a sign-in link shows while it opens the private browser. The second line appears after five seconds.",
     adjustments: [
-      ["Patience", "How soon it admits that the wait is long."],
-      ["Site name", "How clearly it shows where you will sign in."],
+      ["Long waits", "A second line appears after a while; it could count the time."],
+      ["Cancelling", "The arrow leaves the page; a button could cancel."],
     ],
     keywords: "opening private browser waiting handoff loading",
   },
@@ -545,8 +554,8 @@ export const entries = [
     name: "Opening error",
     description: "Shown when a sign-in link can't open the private browser. Try again starts over.",
     adjustments: [
-      ["Reason", "How technical the explanation is."],
-      ["Color", "How alarming the title looks."],
+      ["Reason", "It names the service's error; it could suggest what to do."],
+      ["Retry", "You press the button; it could retry once by itself."],
     ],
     keywords: "couldn't open failed timed out retry handoff",
   },
@@ -556,8 +565,8 @@ export const entries = [
     description:
       "The toolbar of a browser opened from a sign-in link. Done signing in hands the browser back to the agent.",
     adjustments: [
-      ["Button wording", "How it says that you have finished."],
-      ["Extras", "Which other actions are shown."],
+      ["Finishing", "You say when you are done; it could finish when the sign-in is detected."],
+      ["Extras", "Status and the menu stay; they could be left out for a single task."],
     ],
     keywords: "done signing in private sign-in handoff finish",
   },
@@ -567,8 +576,9 @@ export const entries = [
     description:
       "Confirms that the agent can continue after you finish signing in. The title says whether the sign-in was verified.",
     adjustments: [
-      ["Title", "How it names each result."],
-      ["Color", "Whether success is green."],
+      ["Taking control again", "The only button, and filled; it could be a quiet link."],
+      ["Closing", "You close the tab yourself; a button could do it."],
+      ["Success mark", "Only the badge is green; a large tick could confirm it."],
     ],
     keywords: "sign-in verified success finished close tab",
   },
@@ -577,8 +587,8 @@ export const entries = [
     name: "Open elsewhere screen",
     description: "Shown by a sign-in link while its private browser is already open in another tab.",
     adjustments: [
-      ["Way out", "Whether it can move the browser to this tab."],
-      ["Wording", "How it tells you which tab to use."],
+      ["Moving", "You have to find the other tab; a button could bring the browser here."],
+      ["When it ends", "The page follows by itself; it could say so."],
     ],
     keywords: "another tab duplicate locked busy",
   },
@@ -588,8 +598,8 @@ export const entries = [
     description:
       "Replaces the page when your identity provider's sign-in no longer works. Reload takes you through it again.",
     adjustments: [
-      ["Wording", "How it explains what happened."],
-      ["Placement", "Whether the message sits beside the button."],
+      ["Placement", "The reason is in the banner and the button far below; they could be together."],
+      ["Reloading", "You press the button; it could happen by itself."],
     ],
     keywords: "session ended signed out reconnect identity provider",
   },
@@ -599,8 +609,8 @@ export const entries = [
     name: "Activity heading",
     description: "Names whose activity is listed, and holds the Show filter and Refresh.",
     adjustments: [
-      ["Arrangement", "Whether the filter sits beside the title or below it."],
-      ["Subtitle", "How the chosen session is named."],
+      ["Refreshing", "You press Refresh; new events could appear by themselves."],
+      ["Filter", "By type only; it could also filter by session or outcome."],
     ],
     keywords: "audit log history title filter refresh",
   },
@@ -609,8 +619,8 @@ export const entries = [
     name: "Activity filter",
     description: "The Show menu, which limits the list to sign-in, session or access history.",
     adjustments: [
-      ["Choices", "How activity is divided."],
-      ["Control", "A menu, or buttons that are always visible."],
+      ["Form", "A menu; it could be tabs that are always visible."],
+      ["Choices", "Four; failures could have their own."],
     ],
     keywords: "category type dropdown select show",
   },
@@ -620,8 +630,9 @@ export const entries = [
     description:
       "One recorded event: its time, what happened, who did it to which session, and the reason when there is one.",
     adjustments: [
-      ["Density", "How many entries fit on the screen."],
-      ["Second line", "Which details it includes."],
+      ["Form", "A box for each event; it could be a table with one line each."],
+      ["Grouping", "One continuous list; it could have a heading for each day."],
+      ["Session", "Named by its ID; it could be a link with the session's name."],
     ],
     keywords: "event row audit log item",
   },
@@ -631,8 +642,8 @@ export const entries = [
     description:
       "How an event ended. Green is success, amber asks for a sign-in, red was denied or failed and gray had no picture to return.",
     adjustments: [
-      ["Colors", "Which outcomes share a color."],
-      ["Successes", "Whether ordinary successes need a badge."],
+      ["Successes", "They have a badge as well; only problems could."],
+      ["Placement", "At the far edge; it could come before the event's name."],
     ],
     keywords: "succeeded denied failed verified result tag",
   },
@@ -641,8 +652,8 @@ export const entries = [
     name: "Repeat count",
     description: "Sums up identical requests made within a minute, with the time of the last one.",
     adjustments: [
-      ["Wording", "How the count reads."],
-      ["Placement", "On its own line or beside the title."],
+      ["Placement", "A line of its own; it could follow the event's name as a number."],
+      ["Period", "Requests within a minute are joined; a longer stretch could be."],
     ],
     keywords: "requests grouped collapsed times last at",
   },
@@ -651,8 +662,8 @@ export const entries = [
     name: "Older activity button",
     description: "Adds the next page of events to the end of the list. It disappears when there are no more.",
     adjustments: [
-      ["Width", "Full width or only as wide as its text."],
-      ["Loading", "On a click, or while scrolling."],
+      ["Loading", "On a click; it could happen while you scroll."],
+      ["Width", "As wide as the list; it could be as wide as its text."],
     ],
     keywords: "load more pagination previous history",
   },
@@ -661,8 +672,8 @@ export const entries = [
     name: "No activity",
     description: "Shown when the chosen type has no events, with a button that shows every type again.",
     adjustments: [
-      ["Position", "At the left, or centered like the empty session list."],
-      ["Button", "The wording of the way back."],
+      ["Placement", "At the left; it could be centered like the empty session list."],
+      ["Way back", "A button; the filter above could be enough."],
     ],
     keywords: "empty nothing recorded none blank",
   },
@@ -671,8 +682,8 @@ export const entries = [
     name: "Activity error",
     description: "Shown above the events when they can't be loaded. Try again repeats the request.",
     adjustments: [
-      ["Button", "Beside the message or below it."],
-      ["Color", "How alarming it looks."],
+      ["Button", "A row of its own as wide as the message; it could sit beside the text."],
+      ["Earlier events", "A failed refresh clears the list; it could keep them."],
     ],
     keywords: "failed unavailable retry alert",
   },
@@ -682,8 +693,8 @@ export const entries = [
     name: "Loading spinner",
     description: "The turning ring that marks every wait in the application.",
     adjustments: [
-      ["Speed", "The time one turn takes."],
-      ["Size", "How far it stands out from the text."],
+      ["Speed", "A quick, even turn; it could be calmer."],
+      ["Form", "A ring with a gap; it could be a moving bar."],
     ],
     keywords: "animation rotate progress busy loader",
     clip: true,
@@ -693,23 +704,11 @@ export const entries = [
     name: "Sheet slide",
     description: "The open tabs sheet and the option picker rise from the bottom edge while the page behind them dims.",
     adjustments: [
-      ["Duration", "How quickly a sheet arrives and leaves."],
-      ["Dimming", "How dark and blurred the page behind becomes."],
+      ["Speed", "Quick; it could be slower or follow the finger."],
+      ["Background", "It darkens and blurs; it could only darken."],
+      ["Closing", "A button or a tap outside; a downward swipe could do it."],
     ],
     keywords: "animation drawer transition bottom rise overlay backdrop",
     clip: true,
   },
 ];
-
-export function matches(entry, query, group = "") {
-  if (!entry.code.startsWith(group)) return false;
-  const { code, name, description, adjustments, keywords = "" } = entry;
-  const text = normalize([code, groups[code[0]], name, description, ...adjustments.flat(), keywords].join(" "));
-  return normalize(query)
-    .split(/\s+/)
-    .every((word) => text.includes(word));
-}
-
-function normalize(text) {
-  return text.toLowerCase().replaceAll(/[#-]/g, " ").trim();
-}
