@@ -44,6 +44,22 @@ test *args:
 test-affected base="origin/main":
     just --justfile ../justfile test-affected {{ quote(base) }} dashboard
 
-static: fmt-check lint typecheck unused
+# Photograph the interface again for the visual glossary. Takes entry codes, or --check to write nothing.
+[positional-arguments]
+glossary *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ../.tmp
+    DASHBOARD_OUT=$(mktemp -d "$PWD/../.tmp/glossary.XXXXXXXX")
+    export DASHBOARD_OUT
+    trap 'rm -rf "$DASHBOARD_OUT"' EXIT
+    just build
+    node glossary/refresh.mjs "$@"
+
+# Check that glossary entries, captures and media agree, without a browser. Needs ffprobe.
+glossary-check:
+    node glossary/refresh.mjs --offline
+
+static: fmt-check lint typecheck unused glossary-check
 
 check: static test

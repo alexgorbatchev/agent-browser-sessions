@@ -34,11 +34,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Prepare checkout and Bun installer
+      - name: Prepare checkout, Bun installer and ffprobe
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           apt-get update
-          apt-get install --yes --no-install-recommends unzip
+          apt-get install --yes --no-install-recommends ffmpeg unzip
       - uses: oven-sh/setup-bun@v2
         id: bun
         with:
@@ -59,7 +59,7 @@ jobs:
         run: |
           just dashboard setup
           just browser-tests setup
-      - name: Check formatting, lint, types and unused code
+      - name: Check formatting, lint, types, unused code and the glossary
         run: |
           just --fmt --check
           just --justfile dashboard/justfile --fmt --check

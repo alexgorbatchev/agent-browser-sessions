@@ -159,6 +159,7 @@ Install Rust, Just, Bun 1.4.5 and Node.js 24 with npm. Run `just setup` to fetch
 - `just dashboard` opens the component workbench in Storybook. The dashboard uses the published workspace shadcn components and theme.
 - `just check` runs Rust checks, dashboard formatting and linting, type and unused-code checks, Storybook interactions and Playwright workflows. Use `just test-affected origin/main` for checks scoped to changed inputs.
 - `just browser-tests coverage` requires at least 90% line and function coverage across the dashboard's runtime TypeScript. It excludes stories, type declarations, build scripts and bundled dependencies.
+- `dashboard/glossary/site` is a visual glossary that names each part and state of the dashboard. Serve the directory over HTTP to read it. `just dashboard glossary` refreshes its pictures and needs FFmpeg; `just dashboard glossary-check` is part of `just check` and needs `ffprobe`.
 - `just build` builds release binaries and dashboard assets. Use `just dashboard build` to update just the static files served by a local broker.
 
 # Third-party notices

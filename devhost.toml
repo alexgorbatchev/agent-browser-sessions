@@ -1,0 +1,9 @@
+name = "agent-browser-sessions"
+
+[services.glossary]
+serve = "dashboard/glossary/site"
+host = "agent-browser-sessions-glossary"
+primary = true
+
+[devtools]
+idleTimeout = "0s"

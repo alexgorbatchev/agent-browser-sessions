@@ -9,3 +9,5 @@ The Linux service uses Xvfb and xauth for per-profile displays. Private control 
 The optional gateway routes (dashboard and human sign-in) trust the configured owner identity only when the authenticating proxy also supplies its separate gateway key. Keep agent bearer routes separate. Validate MCP changes over both CLI stdio and private Streamable HTTP with a scoped agent grant.
 
 Keep service actions and authentication rules consistent across the server, CLI and dashboard. When the CLI changes, update the bundled skill and its `last_modified` metadata in the same change. Keep profile data, access credentials and local deployment configuration outside Git and the Docker build context.
+
+`dashboard/glossary` holds the visual glossary of the dashboard. A code such as `S06` in a request refers to its entry in `dashboard/glossary/site/entries.js`. A change to a listed part refreshes its media in the same commit with `just dashboard glossary S06`. The captures use the made-up sessions in `dashboard/glossary/demo.mjs`; never photograph a real session.
