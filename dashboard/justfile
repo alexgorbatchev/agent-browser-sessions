@@ -2,7 +2,7 @@ set dotenv-load := false
 
 [default]
 run *args:
-    bun run storybook dev --no-open {{ args }}
+    bun run storybook dev {{ args }}
 
 setup:
     bun install --frozen-lockfile
