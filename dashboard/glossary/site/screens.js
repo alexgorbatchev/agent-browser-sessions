@@ -95,16 +95,16 @@ export const screens = [
       {
         "code": "E03",
         "x": 258,
-        "y": 56,
+        "y": 55,
         "width": 384,
-        "height": 849
+        "height": 850
       },
       {
         "code": "E02",
         "x": 271,
         "y": 344,
         "width": 358,
-        "height": 364
+        "height": 365
       },
       {
         "code": "E04",
@@ -344,33 +344,33 @@ export const screens = [
         "x": 12,
         "y": 117,
         "width": 976,
-        "height": 53
+        "height": 56
       },
       {
         "code": "A03",
         "x": 12,
-        "y": 418,
+        "y": 421,
         "width": 976,
         "height": 123
       },
       {
         "code": "A04",
         "x": 919,
-        "y": 562,
+        "y": 565,
         "width": 56,
         "height": 20
       },
       {
         "code": "A05",
         "x": 25,
-        "y": 271,
+        "y": 274,
         "width": 950,
         "height": 21
       },
       {
         "code": "A06",
         "x": 12,
-        "y": 788,
+        "y": 791,
         "width": 976,
         "height": 34
       }
