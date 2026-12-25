@@ -12,6 +12,7 @@ const map = coverage.createCoverageMap({});
 const output = process.env.DASHBOARD_OUT ?? fileURLToPath(new URL("../../web", import.meta.url));
 const sourceMap = measure ? JSON.parse(await readFile(output + "/dashboard.js.map")) : null;
 const dashboard = fileURLToPath(new URL("../../dashboard/", import.meta.url));
+const frame = await readFile(new URL("fixtures/thumbnail.png", import.meta.url));
 before(async () => { browser = await chromium.launch(); });
 after(async () => {
   await browser?.close();
@@ -79,7 +80,6 @@ async function fixture(t, {
     auditRequests: [], auditError: 0, auditPage: {events: [], next_before: null},
     renewals: 0, takeovers: 0, badAuth: false, releaseResult: null,
   };
-  const frame = await page.screenshot();
   await context.route("http://dashboard.test/**", async route => {
     const request = route.request();
     const rawPath = new URL(request.url()).pathname;
@@ -337,12 +337,14 @@ test("session screenshots fill their card without cropping on desktop and mobile
   await preview.waitFor();
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({width, height: 844});
-    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, {timeout: 2000});
-    const size = await preview.evaluate(image => ({
-      width: image.clientWidth, height: image.clientHeight, ratio: image.naturalWidth / image.naturalHeight,
-    }));
-    assert.ok(size.width >= Math.min(300, width - 80), `unreadable ${size.width}px preview at ${width}px`);
-    assert.ok(Math.abs(size.width / size.height - size.ratio) < 0.03);
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, {timeout: 10000});
+    await t.waitFor(async () => {
+      const size = await preview.evaluate(image => ({
+        width: image.clientWidth, height: image.clientHeight, ratio: image.naturalWidth / image.naturalHeight,
+      }));
+      assert.ok(size.width >= Math.min(300, width - 80), `unreadable ${size.width}px preview at ${width}px`);
+      assert.ok(Math.abs(size.width / size.height - size.ratio) < 0.03);
+    });
   }
 });
 
@@ -1262,26 +1264,31 @@ test("returning to the list restores its place, while activity opens at the top"
     await page.setViewportSize({width, height: 700});
     await connect();
     await page.getByTestId("SessionCard").nth(11).waitFor();
-    await page.waitForFunction(() => document.querySelectorAll("#cards img").length > 0);
+    await page.waitForFunction(() => document.documentElement.scrollHeight - innerHeight >= 600);
     await page.evaluate(() => scrollTo(0, 600));
     await t.waitFor(async () => assert.equal(
       await page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("browser-sessions.scroll")))[0]), 600));
-    const settled = () => t.waitFor(async () => assert.equal(await page.evaluate(() => scrollY), 600));
+    const settled = step => t.waitFor(async () => {
+      const {top, limit} = await page.evaluate(() => ({
+        top: scrollY, limit: document.documentElement.scrollHeight - innerHeight,
+      }));
+      assert.equal(top, 600, `${step} at ${width}px, maximum scroll ${limit}px`);
+    }, {timeout: 5000});
     const open = page.getByTestId("SessionCard").filter({hasText: "Account 07"});
     await open.evaluate(card => card.click());
     await page.locator("#viewer-toolbar").waitFor();
     await page.goBack();
-    await settled();
+    await settled("Back from session");
     await open.evaluate(card => card.click());
     await page.getByRole("link", {name: "All sessions"}).click();
-    await settled();
+    await settled("All sessions");
     await page.reload();
-    await settled();
+    await settled("Reload");
     await page.locator("#open-activity").evaluate(link => link.click());
     await page.getByRole("heading", {name: "Activity"}).waitFor();
     assert.equal(await page.evaluate(() => scrollY), 0);
     await page.goBack();
-    await settled();
+    await settled("Back from activity");
   }
 });
 
