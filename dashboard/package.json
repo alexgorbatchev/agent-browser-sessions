@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "bun@1.5.0",
   "dependencies": {
-    "@alexgorbatchev/shadcn": "github:alexgorbatchev/shadcn#958c8490e52c9068c2bae99b1f830fb5c3d11af6",
+    "@alexgorbatchev/shadcn": "github:alexgorbatchev/shadcn#dad171db7df5ae61d3337f6f064889f3f99e7d14",
     "@base-ui/react": "1.10.0",
     "@base-ui/utils": "0.6.0",
     "@fontsource-variable/jetbrains-mono": "^6.0.0",
