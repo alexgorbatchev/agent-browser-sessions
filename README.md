@@ -154,7 +154,7 @@ For Streamable HTTP, run `agent-browser-sessions mcp --listen 127.0.0.1:8081` an
 
 # Development
 
-Install Rust, Just, Bun 1.4.5 and Node.js 24 with npm. Run `just setup` to fetch the locked dependencies and install Chromium. Docker Compose builds the dashboard and the broker in separate stages and needs no local JavaScript toolchain.
+Install Rust, Just 1.60.0, Bun 1.5.0 and Node.js 24 with npm. Run `just setup` to fetch the locked dependencies and install Chromium. Docker Compose builds the dashboard and the broker in separate stages and needs no local JavaScript toolchain.
 
 - `just dashboard` opens the component workbench in Storybook. The dashboard uses the published workspace shadcn components and theme.
 - `just check` runs Rust checks, dashboard formatting and linting, type and unused-code checks, Storybook interactions and Playwright workflows. Use `just test-affected origin/main` for checks scoped to changed inputs.
