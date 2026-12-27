@@ -221,6 +221,6 @@
   },
   "shared": {
     "src/styles.css": "46bbdc48798a",
-    "package.json#\"@alexgorbatchev/shadcn\"": "359d0ad33eef"
+    "package.json#\"@alexgorbatchev/shadcn\"": "6e3f2dc9a280"
   }
 }
