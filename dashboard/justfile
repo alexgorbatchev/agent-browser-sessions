@@ -9,20 +9,20 @@ setup:
     bun run playwright install chromium
 
 fmt:
-    bun run --bun oxfmt --config oxfmt.config.ts .
+    bun fmt --no-script --config oxfmt.config.ts .
 
 fmt-check:
-    bun run --bun oxfmt --config oxfmt.config.ts --check .
+    bun fmt --no-script --config oxfmt.config.ts --check .
 
 lint:
-    bun run --bun oxlint --config oxlint.config.ts --deny-warnings .
+    bun lint --no-script --config oxlint.config.ts --deny-warnings .
 
 fix:
-    bun run --bun oxlint --config oxlint.config.ts --fix .
-    bun run --bun oxfmt --config oxfmt.config.ts .
+    bun lint --no-script --config oxlint.config.ts --fix .
+    bun fmt --no-script --config oxfmt.config.ts .
 
 typecheck:
-    bun run tsc --noEmit
+    bun check --no-script
 
 unused:
     bun run --bun ts-unused check tsconfig.json
