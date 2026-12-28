@@ -1,5 +1,5 @@
 import { ScrollArea, ScrollBar, Stack } from "@alexgorbatchev/shadcn";
-import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { Meta, StoryObj } from "storybook-react-rsbuild";
 import { expect, waitFor } from "storybook/test";
 import { RemoteFrame } from "../RemoteFrame";
 

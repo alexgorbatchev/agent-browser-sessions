@@ -8,7 +8,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
-    "types": ["bun", "vite/client"]
+    "types": ["bun"]
   },
   "include": ["src", "scripts", ".storybook/**/*.ts", ".storybook/**/*.tsx", "*.ts"]
 }

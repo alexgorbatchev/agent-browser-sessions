@@ -39,7 +39,7 @@ build *args:
 
 [positional-arguments]
 test *args:
-    bun run vitest run "$@"
+    bun scripts/test-stories.ts "$@"
 
 test-affected base="origin/main":
     just --justfile ../justfile test-affected {{ quote(base) }} dashboard

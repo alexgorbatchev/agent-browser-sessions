@@ -1,5 +1,5 @@
 import { ThemeProvider } from "@alexgorbatchev/shadcn";
-import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { Meta, StoryObj } from "storybook-react-rsbuild";
 import { expect, waitFor, within } from "storybook/test";
 import { ThemeMenu } from "../ThemeMenu";
 
