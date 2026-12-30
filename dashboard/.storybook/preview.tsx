@@ -1,5 +1,5 @@
 import { DensityProvider, ThemeProvider } from "@alexgorbatchev/shadcn";
-import type { Preview } from "storybook-react-rsbuild";
+import type { Preview } from "@storybook/react";
 import "@alexgorbatchev/shadcn/fonts.css";
 import "../src/styles.css";
 

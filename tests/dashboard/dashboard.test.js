@@ -18,7 +18,7 @@ after(async () => {
   await browser?.close();
   if (!measure) return;
   const sources = [];
-  for await (const path of glob("src/**/*.{ts,tsx}", {cwd: dashboard, exclude: ["**/stories/**", "**/types.ts"]})) {
+  for await (const path of glob("src/**/*.{ts,tsx}", {cwd: dashboard, exclude: ["**/stories/**", "**/types.ts", "**/*.d.ts"]})) {
     sources.push(dashboard + path);
   }
   assert.ok(sources.length > 0);

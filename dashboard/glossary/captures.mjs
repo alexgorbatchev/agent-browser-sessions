@@ -50,6 +50,7 @@ const failedSave = async (page) => {
 };
 const expired = async (page) => {
   await control(page);
+  await page.getByRole("button", { name: "Release control", exact: true }).waitFor();
   await page.reload();
   await see("Private control expired")(page);
 };

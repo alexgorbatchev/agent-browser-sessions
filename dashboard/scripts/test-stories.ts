@@ -31,7 +31,7 @@ const url = `http://127.0.0.1:${port}`;
 let serverExitCode: number | null = null;
 const server = spawn(
   "bun",
-  ["run", "storybook", "dev", "--ci", "--host", "127.0.0.1", "--port", String(port), "--exact-port"],
+  ["--bun", "run", "storybook", "dev", "--ci", "--host", "127.0.0.1", "--port", String(port), "--exact-port"],
   { detached: true, stdio: "inherit" },
 );
 server.on("exit", (code) => {

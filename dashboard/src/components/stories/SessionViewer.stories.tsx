@@ -1,4 +1,4 @@
-import type { Meta, StoryObj } from "storybook-react-rsbuild";
+import type { Meta, StoryObj } from "@storybook/react";
 import { expect } from "storybook/test";
 import { SessionViewer } from "../SessionViewer";
 import { factory_client, fixture_state, fixture_handoff } from "./fixtures";
