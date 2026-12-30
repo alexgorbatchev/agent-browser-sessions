@@ -25,7 +25,7 @@ _run mode *args:
         flags+=(--coverage)
     fi
     shift
-    just --justfile ../../justfile dashboard build "${flags[@]}"
+    just --justfile ../../justfile dashboard build ${flags[@]+"${flags[@]}"}
     node --test "$@" dashboard.test.js
 
 test-affected base="origin/main":
