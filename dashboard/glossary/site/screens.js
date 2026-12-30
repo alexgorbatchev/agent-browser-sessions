@@ -24,7 +24,7 @@ export const screens = [
         "code": "S04",
         "x": 12,
         "y": 117,
-        "width": 993,
+        "width": 991,
         "height": 34
       },
       {
@@ -45,7 +45,7 @@ export const screens = [
         "code": "S07",
         "x": 448,
         "y": 225,
-        "width": 98,
+        "width": 100,
         "height": 20
       },
       {

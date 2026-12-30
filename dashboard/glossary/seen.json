@@ -95,10 +95,10 @@
     "src/components/MobileViewer.tsx#{disconnected ?": "1e510f667a6d"
   },
   "S01": {
-    "src/components/Dashboard.tsx#{!viewer && (": "20ae7e670cf0"
+    "src/components/Dashboard.tsx#{!viewer && (": "0a32ed900369"
   },
   "S02": {
-    "src/components/ThemeMenu.tsx": "c8ba1bd8eca0"
+    "src/components/Dashboard.tsx#<ThemeMenu": "bd263931b160"
   },
   "S03": {
     "src/components/SessionList.tsx#<PageHeader": "52c9ed85ea5f"

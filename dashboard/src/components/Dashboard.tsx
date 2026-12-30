@@ -18,6 +18,7 @@ import {
   Spinner,
   Stack,
   Text,
+  ThemeMenu,
 } from "@alexgorbatchev/shadcn";
 import { ArrowRight, LogOut, PanelsTopLeft, RefreshCw } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
@@ -25,7 +26,6 @@ import { useMediaQuery } from "usehooks-ts";
 import { Activity } from "./Activity";
 import { SessionList } from "./SessionList";
 import { SessionViewer } from "./SessionViewer";
-import { ThemeMenu } from "./ThemeMenu";
 import type { IClientProps } from "./types";
 
 export function Dashboard({ client }: IClientProps) {
@@ -51,7 +51,7 @@ export function Dashboard({ client }: IClientProps) {
                   Browser sessions
                 </ButtonLink>
                 <Stack direction="horizontal" align="center" gap="control">
-                  <ThemeMenu iconOnly={compact && Boolean(role) && !isGateway} />
+                  <ThemeMenu aria-label="Theme" label={compact && Boolean(role) && !isGateway ? undefined : "Theme"} />
                   {role && !isGateway && (
                     <Button
                       id="sign-out"

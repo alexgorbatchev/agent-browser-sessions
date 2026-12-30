@@ -172,7 +172,7 @@ const sources = {
   P06: ["src/components/MobileViewer.tsx#{fullscreen ? ("],
   P07: ["src/components/MobileViewer.tsx#{disconnected ?"],
   S01: ["src/components/Dashboard.tsx#{!viewer && ("],
-  S02: ["src/components/ThemeMenu.tsx"],
+  S02: ["src/components/Dashboard.tsx#<ThemeMenu"],
   S03: ["src/components/SessionList.tsx#<PageHeader"],
   S04: ["src/components/SessionList.tsx#<InputGroup>", 'src/components/SessionList.tsx#<Text id="summary"'],
   S05: ["src/components/SessionList.tsx#{(isArchive || otherCount > 0) && ("],
